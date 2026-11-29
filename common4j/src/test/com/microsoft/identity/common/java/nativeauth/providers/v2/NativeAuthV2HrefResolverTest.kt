@@ -549,7 +549,30 @@ class NativeAuthV2HrefResolverTest {
         assertTrue(warnings.single().contains("test slice differs"))
     }
 
+    @Test
+    fun captureWarnings_whenLoggingIsDisabled_capturesRoutingWarningsAndRestoresLevel() {
+        val originalLevel = Logger.getLogLevel()
+        try {
+            for (level in listOf(Logger.LogLevel.ERROR, Logger.LogLevel.NO_LOG)) {
+                Logger.setLogLevel(level)
+                val warnings = captureWarnings {
+                    resolver().resolve(
+                        "https://different.example.com/tenant/api/v2.0/signin/start",
+                        CORRELATION_ID
+                    )
+                }
+
+                assertEquals(1, warnings.size)
+                assertTrue(warnings.single().contains("authority differs"))
+                assertEquals(level, Logger.getLogLevel())
+            }
+        } finally {
+            Logger.setLogLevel(originalLevel)
+        }
+    }
+
     private fun captureWarnings(block: () -> Unit): List<String> {
+        val originalLevel = Logger.getLogLevel()
         val warnings = CopyOnWriteArrayList<String>()
         val delivered = CountDownLatch(1)
         val identifier = "NativeAuthV2HrefResolverTest-${System.nanoTime()}"
@@ -563,12 +586,14 @@ class NativeAuthV2HrefResolverTest {
             }
         }
         try {
+            Logger.setLogLevel(Logger.LogLevel.WARN)
             Logger.warn(startTag, "Start warning log capture.")
             block()
             Logger.warn(fenceTag, "Drain warning logs.")
             assertTrue("Warning log delivery timed out.", delivered.await(30, TimeUnit.SECONDS))
         } finally {
             Logger.setLogger(identifier, null)
+            Logger.setLogLevel(originalLevel)
         }
         return warnings.toList()
     }

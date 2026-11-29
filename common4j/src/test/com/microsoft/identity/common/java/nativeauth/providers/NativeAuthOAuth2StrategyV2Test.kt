@@ -181,6 +181,83 @@ class NativeAuthOAuth2StrategyV2Test {
         verify(exactly = 2) { client.method(HttpClient.HttpMethod.POST, any(), any(), any()) }
     }
 
+    @Test
+    fun resetPasswordFlow_followsServiceRoutesForVerificationUpdatePollAndContinuation() {
+        val entryHref = "https://reset.ciamlogin.com/tenant-id/api/v2.0/resetpassword/start?dc=service"
+        val challengeHref = "/tenant-id/api/v2.0/resetpassword/challenge?dc=service"
+        val verifyHref = "https://reset.ciamlogin.com/tenant-id/api/v2.0/resetpassword/verify?x=%2B&x=%2F"
+        val updateHref = "https://reset.ciamlogin.com/tenant.onmicrosoft.com/api/v2.0/resetpassword/update?dc=service"
+        val pollHref = "/tenant-id/api/v2.0/resetpassword/poll?dc=service&x=%2f"
+        val continueHref = "https://service.ciamlogin.com/tenant-id/oauth2/v2.0/authorize-challenge?dc=service"
+        val urls = mutableListOf<URL>()
+        val bodies = mutableListOf<ByteArray>()
+        val client = mockk<UrlConnectionHttpClient>()
+        every { client.post(capture(urls), any(), capture(bodies)) } returnsMany listOf(
+            HttpResponse(401, """{"continuation_token":"entry-token","reset_password":"$entryHref"}""", emptyMap()),
+            HttpResponse(200, """{"authorizationCode":"auth-code"}""", emptyMap())
+        )
+        every {
+            client.method(HttpClient.HttpMethod.POST, capture(urls), any(), capture(bodies))
+        } returnsMany listOf(
+            HttpResponse(200, """{"action":"challenge","continuationToken":"challenge-token",
+                "challengeContext":{"authenticationFactor":"singleFactor"},
+                "_embedded":{"methods":[{"id":"email","type":"email",
+                "_links":{"challenge":{"href":"$challengeHref"}}}]}}""", emptyMap()),
+            HttpResponse(200, """{"action":"verify","type":"email","codeLength":6,"hint":"***@contoso.com",
+                "continuationToken":"verify-token","_links":{"verify":{"href":"$verifyHref"}}}""", emptyMap()),
+            HttpResponse(200, """{"action":"update","continuationToken":"update-token",
+                "_links":{"update":{"href":"$updateHref"}}}""", emptyMap()),
+            HttpResponse(200, """{"state":"continue","continuationToken":"complete-token",
+                "_links":{"continue":{"href":"$continueHref"}}}""", emptyMap())
+        )
+        every {
+            client.method(HttpClient.HttpMethod.PUT, capture(urls), any(), capture(bodies))
+        } returns HttpResponse(200, """{"action":"poll","continuationToken":"poll-token",
+            "_links":{"poll":{"href":"$pollHref"}}}""", emptyMap())
+        val routedStrategy = createRoutingStrategy(client)
+
+        val entry = routedStrategy.performAuthorizeChallengeStart(
+            CORRELATION_ID, NativeAuthV2LinkRelation.RESET_PASSWORD.value,
+            NativeAuthV2FlowScenario.RESET_PASSWORD, SCOPES
+        ) as AuthorizeChallengeApiResult.ContinuationRequired
+        val challenge = routedStrategy.performResetPasswordStart(USERNAME, entry.continuationState)
+            as NativeAuthV2InteractionApiResult.ChallengeRequired
+        val codeRequired = routedStrategy.performMethodChallenge(challenge.continuationState, "email")
+            as NativeAuthV2InteractionApiResult.CodeRequired
+        val update = routedStrategy.performVerify(codeRequired.continuationState, OTP)
+            as NativeAuthV2InteractionApiResult.UpdateRequired
+        val poll = routedStrategy.performUpdatePassword(update.continuationState, "test-password".toCharArray())
+            as NativeAuthV2InteractionApiResult.PollInProgress
+        val ready = routedStrategy.performPoll(poll.continuationState)
+            as NativeAuthV2InteractionApiResult.ReadyToComplete
+        val completed = routedStrategy.performAuthorizeChallengeContinue(ready.continuationState)
+            as AuthorizeChallengeApiResult.AuthorizationCode
+
+        assertEquals("auth-code", completed.code)
+        assertEquals(
+            listOf(
+                "https://custom.example.com/alias/oauth2/v2.0/authorize-challenge?dc=configured",
+                entryHref,
+                "https://custom.example.com$challengeHref",
+                verifyHref,
+                updateHref,
+                "https://custom.example.com$pollHref",
+                continueHref
+            ),
+            urls.map { it.toString() }
+        )
+        val updateBody = JSONObject(String(bodies[4], Charsets.UTF_8))
+        assertEquals("update-token", updateBody.getString("continuationToken"))
+        assertEquals("test-password", updateBody.getString("newPassword"))
+        assertEquals(
+            "poll-token",
+            JSONObject(String(bodies[5], Charsets.UTF_8)).getString("continuationToken")
+        )
+        verify(exactly = 2) { client.post(any(), any(), any()) }
+        verify(exactly = 4) { client.method(HttpClient.HttpMethod.POST, any(), any(), any()) }
+        verify(exactly = 1) { client.method(HttpClient.HttpMethod.PUT, any(), any(), any()) }
+    }
+
     private fun createRoutingStrategy(client: UrlConnectionHttpClient): NativeAuthV2OAuth2Strategy {
         val config = NativeAuthOAuth2Configuration(
             authorityUrl = URL("https://custom.example.com/alias?dc=configured"),
