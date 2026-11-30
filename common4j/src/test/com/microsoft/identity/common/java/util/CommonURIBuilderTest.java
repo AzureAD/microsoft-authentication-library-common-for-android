@@ -24,11 +24,14 @@
 package com.microsoft.identity.common.java.util;
 
 import org.apache.hc.core5.http.NameValuePair;
+import org.apache.hc.core5.http.message.BasicNameValuePair;
 import org.junit.Assert;
 import org.junit.Test;
 import org.junit.runner.RunWith;
 import org.junit.runners.JUnit4;
 
+import java.net.URI;
+import java.net.URISyntaxException;
 import java.util.AbstractMap;
 import java.util.ArrayList;
 import java.util.HashMap;
@@ -37,6 +40,28 @@ import java.util.Map;
 
 @RunWith(JUnit4.class)
 public class CommonURIBuilderTest {
+
+    @Test
+    public void testSetParametersReplacesQueryPreservingPathAndRepeatedValues() throws URISyntaxException {
+        final List<NameValuePair> parameters = new ArrayList<>();
+        parameters.add(new BasicNameValuePair("dc", "service"));
+        parameters.add(new BasicNameValuePair("item", "one/two"));
+        parameters.add(new BasicNameValuePair("item", "+"));
+
+        for (final boolean useVarargs : new boolean[]{false, true}) {
+            final CommonURIBuilder builder = new CommonURIBuilder(
+                    new URI("https://login.contoso.com/tenant/api/v2.0/signin/start?dc=developer&obsolete=value"));
+            if (useVarargs) {
+                builder.setParameters(parameters.toArray(new NameValuePair[0]));
+            } else {
+                builder.setParameters(parameters);
+            }
+
+            Assert.assertEquals(
+                    new URI("https://login.contoso.com/tenant/api/v2.0/signin/start?dc=service&item=one%2Ftwo&item=%2B"),
+                    builder.build());
+        }
+    }
 
     @Test(expected = UnsupportedOperationException.class)
     public void testCallingAddParameter(){
