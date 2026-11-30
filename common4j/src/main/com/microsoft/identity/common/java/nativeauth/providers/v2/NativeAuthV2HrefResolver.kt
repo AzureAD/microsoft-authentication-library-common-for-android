@@ -153,7 +153,7 @@ class NativeAuthV2HrefResolver(private val config: NativeAuthOAuth2Configuration
             )
         }
 
-        validateSupportedApiPath(uri.path.orEmpty(), correlationId)
+        validateSupportedApiPath(uri, correlationId)
         return uri.toURL()
     }
 
@@ -167,7 +167,7 @@ class NativeAuthV2HrefResolver(private val config: NativeAuthOAuth2Configuration
         }
 
         val authorityUrl = config.getNativeAuthV2AuthorityUrl(correlationId)
-        validateSupportedApiPath(uri.path.orEmpty(), correlationId)
+        validateSupportedApiPath(uri, correlationId)
         // Do not decode/re-encode service paths or queries: routing hints and duplicate query
         // parameters must survive byte-for-byte, and no configured query may leak into this URL.
         val pathAndQuery = uri.toString().let { if (it.startsWith(PATH_SEPARATOR)) it else "/$it" }
@@ -181,6 +181,7 @@ class NativeAuthV2HrefResolver(private val config: NativeAuthOAuth2Configuration
      * A single trailing empty segment (a plain trailing slash) is permitted, and the single
      * required leading slash never produces a leading empty entry because [CommonURIBuilder]
      * already skips exactly one leading separator when parsing path segments.
+     * Parsing the raw URI before decoding individual segments keeps encoded slashes as segment data.
      */
     private fun rejectInvalidPathSegments(segments: List<String>, correlationId: String) {
         val lastIndex = segments.size - 1
@@ -204,8 +205,8 @@ class NativeAuthV2HrefResolver(private val config: NativeAuthOAuth2Configuration
 
     private fun warnOnRoutingMismatch(uri: URI, correlationId: String) {
         val authority = config.getNativeAuthV2AuthorityUrl(correlationId)
-        val configuredTenant = authority.path.trimStart('/').substringBefore('/')
-        val returnedTenant = uri.path.orEmpty().trimStart('/').substringBefore('/')
+        val configuredTenant = tenant(authority.toURI())
+        val returnedTenant = tenant(uri)
         if (!hasSameOrigin(uri, authority) || !returnedTenant.equals(configuredTenant, ignoreCase = true)) {
             Logger.warn(
                 TAG, correlationId,
@@ -220,6 +221,9 @@ class NativeAuthV2HrefResolver(private val config: NativeAuthOAuth2Configuration
             )
         }
     }
+
+    private fun tenant(uri: URI): String =
+        CommonURIBuilder(uri).pathSegments.firstOrNull().orEmpty()
 
     private fun slices(uri: URI): List<String?> = CommonURIBuilder(uri).queryParams
         .filter { it.name.equals(DC_QUERY_PARAMETER, ignoreCase = true) }
@@ -249,13 +253,12 @@ class NativeAuthV2HrefResolver(private val config: NativeAuthOAuth2Configuration
     }
 
     private fun validateSupportedApiPath(
-        path: String,
+        uri: URI,
         correlationId: String
     ) {
-        val normalizedPath = if (path.startsWith(PATH_SEPARATOR)) path else "$PATH_SEPARATOR$path"
-        val pathAfterTenant = normalizedPath.removePrefix(PATH_SEPARATOR)
-            .substringAfter(PATH_SEPARATOR, "")
-            .let { "$PATH_SEPARATOR$it" }
+        val segments = CommonURIBuilder(uri).pathSegments
+        val normalizedPath = "$PATH_SEPARATOR${segments.joinToString(PATH_SEPARATOR)}"
+        val pathAfterTenant = "$PATH_SEPARATOR${segments.drop(1).joinToString(PATH_SEPARATOR)}"
         if (SUPPORTED_API_PATH_PREFIXES.none {
                 normalizedPath.startsWith(it) || pathAfterTenant.startsWith(it)
             }) {
@@ -265,9 +268,7 @@ class NativeAuthV2HrefResolver(private val config: NativeAuthOAuth2Configuration
                 correlationId = correlationId
             )
         }
-        val pathBuilder = CommonURIBuilder()
-        pathBuilder.setPath(normalizedPath)
-        rejectInvalidPathSegments(pathBuilder.pathSegments, correlationId)
+        rejectInvalidPathSegments(segments, correlationId)
     }
 
     private fun effectivePort(uri: URI): Int =

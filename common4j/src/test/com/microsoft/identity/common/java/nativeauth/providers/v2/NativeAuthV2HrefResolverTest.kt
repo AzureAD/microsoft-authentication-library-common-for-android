@@ -459,6 +459,67 @@ class NativeAuthV2HrefResolverTest {
     }
 
     @Test
+    fun resolve_whenRelativeHrefContainsEncodedSlashes_preservesWirePathAndQuery() {
+        listOf(
+            "/tenant/api/v2.0/methods/id%2F/challenge?value=%2B&item=one%2Ftwo",
+            "tenant/api/v2.0/methods/id%2f./challenge?dc=service",
+            "/tenant%2Fpart/api/v2.0/methods/id%2F%2Ftail/challenge"
+        ).forEach { href ->
+            assertEquals(
+                "https://login.contoso.com/${href.removePrefix("/")}",
+                resolver().resolve(href, CORRELATION_ID).toString()
+            )
+        }
+    }
+
+    @Test
+    fun resolve_whenAbsoluteHrefContainsEncodedSlashes_preservesWirePathAndQuery() {
+        listOf(
+            "https://different.example.com/tenant/api/v2.0/methods/id%2F/challenge?value=%2B&item=one%2Ftwo",
+            "https://different.example.com/tenant%2Fpart/api/v2.0/methods/id%2f./challenge?dc=service"
+        ).forEach { href ->
+            assertEquals(href, resolver().resolve(href, CORRELATION_ID).toString())
+        }
+    }
+
+    @Test
+    fun resolve_whenEncodedTenantsAreEquivalent_doesNotWarn() {
+        listOf(
+            "tenant%2Eexample" to "tenant.example",
+            "tenant.example" to "tenant%2Eexample",
+            "tenant%2Eexample" to "tenant%2Eexample",
+            "tenant%2Fpart" to "tenant%2fpart",
+            "tenant+example" to "tenant%2Bexample"
+        ).forEach { (configuredTenant, returnedTenant) ->
+            val href = "/$returnedTenant/api/v2.0/signin/start"
+            val warnings = captureWarnings {
+                assertEquals(
+                    "https://login.contoso.com$href",
+                    resolver("https://login.contoso.com/$configuredTenant")
+                        .resolve(href, CORRELATION_ID).toString()
+                )
+            }
+
+            assertTrue("Equivalent tenant encodings should not warn.", warnings.isEmpty())
+        }
+    }
+
+    @Test
+    fun resolve_whenEncodedTenantDiffers_logsMismatchWithoutChangingRouting() {
+        val href = "/tenant/api/v2.0/signin/start"
+        val warnings = captureWarnings {
+            assertEquals(
+                "https://login.contoso.com$href",
+                resolver("https://login.contoso.com/tenant%2Fpart")
+                    .resolve(href, CORRELATION_ID).toString()
+            )
+        }
+
+        assertEquals(1, warnings.size)
+        assertTrue(warnings.single().contains("authority differs"))
+    }
+
+    @Test
     fun resolve_logsOriginMismatchWithoutLoggingUrlOrQueryValues() {
         val warnings = captureWarnings {
             resolver().resolve(
