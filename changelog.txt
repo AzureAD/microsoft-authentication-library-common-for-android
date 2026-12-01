@@ -1,6 +1,9 @@
 vNext
 ----------
 
+Version 25.1.1-RC1
+----------
+
 Version 25.1.0
 ----------
 - [PATCH] Remove the unused Native Auth V2 sign-in-start InvalidCredentials command result. Password submission continues to return IncorrectPassword; V1 is unchanged.
