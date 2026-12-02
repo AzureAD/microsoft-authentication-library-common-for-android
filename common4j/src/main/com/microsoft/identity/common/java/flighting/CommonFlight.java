@@ -270,6 +270,12 @@ public enum CommonFlight implements IFlightConfig {
             "EnableNativeDeviceCaManagementAppHandoff",
             true),
 
+    /** Enables returning from compliance remediation to the pending Broker authorization. */
+    @FlightMeta(
+            owner = "androididentity",
+            type = FlagType.RELEASE)
+    ENABLE_COMPLIANCE_REMEDIATION_RETURN("EnableComplianceRemediationReturn", false),
+
     /**
      * Flight to enable the WebView flow to not cancel and preserve WebView flow on SSL errors.
      * The web resource running into SSL will itself not be loaded.

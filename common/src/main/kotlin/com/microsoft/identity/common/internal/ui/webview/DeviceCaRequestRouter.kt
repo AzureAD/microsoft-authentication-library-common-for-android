@@ -160,40 +160,13 @@ internal class DeviceCaRequestRouter(private val host: Host) {
     }
 
     fun resolveDeviceManagementAppPackage(): String? {
-        val methodTag = "$TAG:resolveDeviceManagementAppPackage"
-        val devicePolicyManager = host.activity().getSystemService(Activity.DEVICE_POLICY_SERVICE)
-            as? DevicePolicyManager
-        if (devicePolicyManager == null) {
-            Logger.warn(methodTag, "DevicePolicyManager is unavailable. No management owner can be detected.")
-            setManagementOwner(DeviceManagementOwner.DEVICE_POLICY_MANAGER_UNAVAILABLE)
-            return null
-        }
-
-        if (devicePolicyManager.isProfileOwnerApp(COMPANY_PORTAL_APP_PACKAGE_NAME)) {
-            Logger.info(methodTag, "Company Portal is the profile owner in the current Android user.")
-            setManagementOwner(DeviceManagementOwner.COMPANY_PORTAL_PROFILE)
-            return COMPANY_PORTAL_APP_PACKAGE_NAME
-        }
-        if (devicePolicyManager.isProfileOwnerApp(GOOGLE_DPC_PACKAGE_NAME)) {
-            Logger.info(methodTag, "Google DPC is the profile owner in the current Android user.")
-            setManagementOwner(DeviceManagementOwner.GOOGLE_DPC_PROFILE)
-            return INTUNE_APP_PACKAGE_NAME
-        }
-        if (devicePolicyManager.isDeviceOwnerApp(GOOGLE_DPC_PACKAGE_NAME)) {
-            Logger.info(methodTag, "Google DPC is the device owner.")
-            setManagementOwner(DeviceManagementOwner.GOOGLE_DPC_DEVICE)
-            return INTUNE_APP_PACKAGE_NAME
-        }
-
-        Logger.info(methodTag, "No supported profile owner or device owner was detected.")
-        setManagementOwner(DeviceManagementOwner.NONE)
-        return null
+        val owner = resolveDeviceManagementOwner(host.activity())
+        setManagementOwner(owner)
+        return managementAppPackageForOwner(owner)
     }
 
     fun launchReWpjManagementApp(managementAppPackage: String) {
-        val intent = Intent(Intent.ACTION_VIEW, Uri.parse(RE_WPJ_HANDOFF_URI))
-            .setPackage(managementAppPackage)
-        host.activity().startActivity(intent)
+        host.activity().startActivity(createReWpjManagementAppIntent(managementAppPackage))
     }
 
     fun loadInWebViewOrBrowser(originalUrl: String, view: WebView): RoutingResult {
@@ -410,10 +383,51 @@ internal class DeviceCaRequestRouter(private val host: Host) {
             url
         }
 
-    private companion object {
+    companion object {
         private val TAG = DeviceCaRequestRouter::class.java.simpleName
         private const val GOOGLE_DPC_PACKAGE_NAME = "com.google.android.apps.work.clouddpc"
         private const val HTTPS_URL_PREFIX = "https://"
         private const val RE_WPJ_HANDOFF_URI = "intune-remediation://re-wpj"
+
+        /** Resolves the current user's management app without invoking terminal routing or telemetry. */
+        fun resolveDeviceManagementAppPackage(activity: Activity): String? =
+            managementAppPackageForOwner(resolveDeviceManagementOwner(activity))
+
+        /** Builds the existing package-targeted re-WPJ Intent without launching it. */
+        fun createReWpjManagementAppIntent(managementAppPackage: String): Intent =
+            Intent(Intent.ACTION_VIEW, Uri.parse(RE_WPJ_HANDOFF_URI))
+                .setPackage(managementAppPackage)
+
+        private fun managementAppPackageForOwner(owner: DeviceManagementOwner): String? =
+            when {
+                owner == DeviceManagementOwner.COMPANY_PORTAL_PROFILE -> COMPANY_PORTAL_APP_PACKAGE_NAME
+                owner == DeviceManagementOwner.GOOGLE_DPC_PROFILE ||
+                    owner == DeviceManagementOwner.GOOGLE_DPC_DEVICE -> INTUNE_APP_PACKAGE_NAME
+                else -> null
+            }
+
+        private fun resolveDeviceManagementOwner(activity: Activity): DeviceManagementOwner {
+            val methodTag = "$TAG:resolveDeviceManagementAppPackage"
+            val devicePolicyManager = activity.getSystemService(Activity.DEVICE_POLICY_SERVICE)
+                as? DevicePolicyManager
+            if (devicePolicyManager == null) {
+                Logger.warn(methodTag, "DevicePolicyManager is unavailable. No management owner can be detected.")
+                return DeviceManagementOwner.DEVICE_POLICY_MANAGER_UNAVAILABLE
+            }
+            if (devicePolicyManager.isProfileOwnerApp(COMPANY_PORTAL_APP_PACKAGE_NAME)) {
+                Logger.info(methodTag, "Company Portal is the profile owner in the current Android user.")
+                return DeviceManagementOwner.COMPANY_PORTAL_PROFILE
+            }
+            if (devicePolicyManager.isProfileOwnerApp(GOOGLE_DPC_PACKAGE_NAME)) {
+                Logger.info(methodTag, "Google DPC is the profile owner in the current Android user.")
+                return DeviceManagementOwner.GOOGLE_DPC_PROFILE
+            }
+            if (devicePolicyManager.isDeviceOwnerApp(GOOGLE_DPC_PACKAGE_NAME)) {
+                Logger.info(methodTag, "Google DPC is the device owner.")
+                return DeviceManagementOwner.GOOGLE_DPC_DEVICE
+            }
+            Logger.info(methodTag, "No supported profile owner or device owner was detected.")
+            return DeviceManagementOwner.NONE
+        }
     }
 }

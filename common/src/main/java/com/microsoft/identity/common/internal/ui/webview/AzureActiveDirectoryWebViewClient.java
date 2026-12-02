@@ -207,6 +207,9 @@ public class AzureActiveDirectoryWebViewClient extends OAuth2WebViewClient {
     private String mRequestUrl;
     private boolean mInWebCpFlow = false;
 
+    @Nullable
+    private ComplianceRemediationHandler mComplianceRemediationHandler;
+
     /**
      * The most recent {@code https} main-frame URL observed by this WebView, used as the trusted
      * same-origin reference when validating a PKeyAuth challenge's attacker-controlled
@@ -666,6 +669,15 @@ public class AzureActiveDirectoryWebViewClient extends OAuth2WebViewClient {
     }
 
     /**
+     * Attaches or detaches the owning Fragment's flight-enabled remediation handler.
+     *
+     * @param handler the request-scoped owner of management-app handoffs, or null to detach it.
+     */
+    public void setComplianceRemediationHandler(@Nullable final ComplianceRemediationHandler handler) {
+        mComplianceRemediationHandler = handler;
+    }
+
+    /**
      * Interpret and take action on a redirect url.
      * This function will return true in every case save 1.  That is, when the URL is none of:
      * <ul><li>A urn containing an authorization challenge (starts with "urn:http-auth:PKeyAuth")</li>
@@ -683,7 +695,7 @@ public class AzureActiveDirectoryWebViewClient extends OAuth2WebViewClient {
     private boolean handleUrl(final WebView view, final String url, final boolean isForMainFrame) {
         final String methodTag = TAG + ":handleUrl";
         final String formattedURL = url.toLowerCase(Locale.US);
-
+        Logger.info(methodTag, "formattedURL: " + formattedURL);
         try {
             if (isPkeyAuthUrl(formattedURL)) {
                 Logger.info(methodTag,"WebView detected request for pkeyauth challenge.");
@@ -735,6 +747,13 @@ public class AzureActiveDirectoryWebViewClient extends OAuth2WebViewClient {
                 Logger.info(methodTag,"Navigation starts with the redirect uri. It is a redirect request.");
                 processRedirectUrl(view, url);
             } else if (isWebsiteRequestUrl(formattedURL)) {
+                if (mComplianceRemediationHandler != null && isForMainFrame
+                        && CommonFlightsManager.INSTANCE.getFlightsProvider()
+                        .isFlightEnabled(CommonFlight.ENABLE_COMPLIANCE_REMEDIATION_RETURN)
+                        && ComplianceRemediationUrl.isSupported(url)
+                        && mComplianceRemediationHandler.tryLaunch()) {
+                    return true;
+                }
                 Logger.info(methodTag,"It is an external website request");
                 processWebsiteRequest(view, url);
             } else if (isInstallRequestUrl(formattedURL)) {

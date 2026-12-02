@@ -71,6 +71,7 @@ import com.microsoft.identity.common.internal.fido.LegacyFidoActivityResultContr
 import com.microsoft.identity.common.internal.telemetry.OnboardingRecorderRegistry;
 import com.microsoft.identity.common.internal.telemetry.OnboardingTelemetryRecorder;
 import com.microsoft.identity.common.internal.ui.webview.AzureActiveDirectoryWebViewClient;
+import com.microsoft.identity.common.internal.ui.webview.ComplianceRemediationHandler;
 import com.microsoft.identity.common.internal.ui.webview.ISendResultCallback;
 import com.microsoft.identity.common.internal.ui.webview.IUrlLoadTracker;
 import com.microsoft.identity.common.internal.ui.webview.OnPageLoadedCallback;
@@ -182,6 +183,12 @@ public class WebViewAuthorizationFragment extends AuthorizationFragment {
      */
     private ActivityResultLauncher<Intent> mFileChooserLauncher;
 
+    @Nullable
+    private ActivityResultLauncher<Intent> mComplianceRemediationLauncher;
+
+    @Nullable
+    private ComplianceRemediationHandler mComplianceRemediationHandler;
+
     // This is used by LegacyFido2ApiManager to launch a PendingIntent received by the legacy API.
     private ActivityResultLauncher<LegacyFido2ApiObject> mFidoLauncher;
     // The handler that owns the entire switch_browser flow (challenge dispatch + resume).
@@ -233,6 +240,25 @@ public class WebViewAuthorizationFragment extends AuthorizationFragment {
                         Logger.info(methodTag, "Legacy FIDO2 API result received.");
                     }
             );
+        }
+        if (isBrokerRequest && CommonFlightsManager.INSTANCE.getFlightsProvider()
+                .isFlightEnabled(CommonFlight.ENABLE_COMPLIANCE_REMEDIATION_RETURN)) {
+            mComplianceRemediationLauncher = registerForActivityResult(
+                    new ActivityResultContracts.StartActivityForResult(),
+                    result -> {
+                        Logger.info(TAG + ":ComplianceRemediation",
+                                "Activity Result received; resultCode=" + result.getResultCode()
+                                        + "; not an authentication decision.");
+                        if (mComplianceRemediationHandler != null) {
+                            mComplianceRemediationHandler.onRemediationActivityResult();
+                        } else {
+                            Logger.info(TAG + ":ComplianceRemediation",
+                                    "Ignoring Activity Result without an active remediation handler.");
+                        }
+                    }
+            );
+            Logger.info(TAG + ":ComplianceRemediation",
+                    "Broker remediation flight admitted; Activity Result launcher registered.");
         }
     }
 
@@ -321,11 +347,45 @@ public class WebViewAuthorizationFragment extends AuthorizationFragment {
             return null;
         }
         mAADWebViewClient = createAADWebViewClient(activity);
+        if (mComplianceRemediationLauncher != null) {
+            mComplianceRemediationHandler = new ComplianceRemediationHandler(
+                    activity,
+                    mComplianceRemediationLauncher,
+                    this::getActiveComplianceRemediationWebView,
+                    this::recheckComplianceAuthorization,
+                    error -> new AuthorizationCompletionCallback()
+                            .onChallengeResponseReceived(RawAuthorizationResult.fromThrowable(error)));
+            mAADWebViewClient.setComplianceRemediationHandler(mComplianceRemediationHandler);
+            Logger.info(TAG + ":ComplianceRemediation",
+                    "Request-scoped remediation handler attached to WebView client.");
+        }
         setUpWebView(view, mAADWebViewClient);
         initializeAuthUxJavaScriptApi(mAADWebViewClient, mWebView, mAuthorizationRequestUrl);
         launchWebView(mAuthorizationRequestUrl, mRequestHeaders);
         return view;
     }
+
+    @Nullable
+    private WebView getActiveComplianceRemediationWebView() {
+        final FragmentActivity activity = getActivity();
+        if (mAuthResultSent || !isAdded() || activity == null || activity.isFinishing()
+                || activity.isDestroyed() || getView() == null || mWebView == null
+                || mAADWebViewClient == null) {
+            return null;
+        }
+        return mWebView;
+    }
+
+    private void recheckComplianceAuthorization(@NonNull final WebView webView) {
+        Logger.info(TAG + ":ComplianceRemediation", "Reissuing original authorize navigation.");
+        mAADWebViewClient.setRequestHeaders(mRequestHeaders);
+        mAADWebViewClient.setRequestUrl(mAuthorizationRequestUrl);
+        mProgressBar.setVisibility(View.VISIBLE);
+        webView.loadUrl(mAuthorizationRequestUrl, mRequestHeaders);
+        Logger.info(TAG + ":ComplianceRemediation",
+                "Original authorize navigation issued; awaiting WebView outcome.");
+    }
+
     /**
      * Resolves and attaches the request-owned recorder before immutable Auth UX capability
      * selection and transport initialization.
@@ -906,6 +966,7 @@ public class WebViewAuthorizationFragment extends AuthorizationFragment {
     // the smartcard manager needs to stop discovering Usb devices upon fragment destroy.
     @Override
     public void onDestroy() {
+        clearComplianceRemediation("Fragment destruction");
         destroyInterceptorWebViews();
         super.onDestroy();
         final String methodTag = TAG + ":onDestroy";
@@ -940,6 +1001,7 @@ public class WebViewAuthorizationFragment extends AuthorizationFragment {
 
     @Override
     public void onDestroyView() {
+        clearComplianceRemediation("view destruction");
         destroyInterceptorWebViews();
         if (mAADWebViewClient != null) {
             mAADWebViewClient.closeAuthUxBridgeSession();
@@ -949,6 +1011,24 @@ public class WebViewAuthorizationFragment extends AuthorizationFragment {
             mPasskeyWebListenerHooked = false;
         }
         super.onDestroyView();
+    }
+
+    private void clearComplianceRemediation(@NonNull final String reason) {
+        if (mComplianceRemediationHandler == null && mComplianceRemediationLauncher == null) {
+            return;
+        }
+        Logger.info(TAG + ":ComplianceRemediation", "Clearing remediation resources; reason=" + reason + ".");
+        if (mComplianceRemediationHandler != null) {
+            mComplianceRemediationHandler.close();
+            mComplianceRemediationHandler = null;
+            if (mAADWebViewClient != null) {
+                mAADWebViewClient.setComplianceRemediationHandler(null);
+            }
+        }
+        if (mComplianceRemediationLauncher != null) {
+            mComplianceRemediationLauncher.unregister();
+            mComplianceRemediationLauncher = null;
+        }
     }
 
     /**
@@ -1072,6 +1152,7 @@ public class WebViewAuthorizationFragment extends AuthorizationFragment {
     @NonNull
     @Override
     protected PropertyBag propertyBagFromAuthorizationResult(@NonNull final RawAuthorizationResult result) {
+        clearComplianceRemediation("terminal authorization result");
         final PropertyBag propertyBag = super.propertyBagFromAuthorizationResult(result);
         if (mSwitchBrowserProtocolCoordinator != null
                 && mSwitchBrowserProtocolCoordinator.getWasSwitchBrowserFlowInitiated()) {
