@@ -1,0 +1,311 @@
+// Copyright (c) Microsoft Corporation. All rights reserved.
+// Licensed under the MIT License.
+package com.microsoft.identity.common.internal.providers.oauth2
+
+import android.content.Intent
+import android.os.Build
+import android.os.Bundle
+import android.view.LayoutInflater
+import android.view.View
+import android.webkit.WebChromeClient
+import android.webkit.WebSettings
+import android.webkit.WebView
+import android.widget.ProgressBar
+import androidx.fragment.app.FragmentActivity
+import com.microsoft.identity.common.R
+import com.microsoft.identity.common.adal.internal.AuthenticationConstants.AuthorizationIntentKey.*
+import com.microsoft.identity.common.internal.ui.webview.AzureActiveDirectoryWebViewClient
+import com.microsoft.identity.common.internal.ui.webview.OnPageLoadedCallback
+import com.microsoft.identity.common.internal.ui.webview.switchbrowser.SwitchBrowserProtocolCoordinator
+import com.microsoft.identity.common.java.flighting.CommonFlight
+import com.microsoft.identity.common.java.flighting.CommonFlightsManager
+import com.microsoft.identity.common.java.flighting.IFlightsManager
+import com.microsoft.identity.common.java.flighting.IFlightsProvider
+import com.microsoft.identity.common.java.logging.DiagnosticContext
+import com.microsoft.identity.common.java.providers.RawAuthorizationResult
+import org.junit.After
+import org.junit.Assert.*
+import org.junit.Before
+import org.junit.Test
+import org.junit.runner.RunWith
+import org.mockito.MockedConstruction
+import org.mockito.Mockito
+import org.mockito.kotlin.*
+import org.robolectric.Robolectric
+import org.robolectric.RobolectricTestRunner
+import org.robolectric.annotation.Config
+
+/** Drives the fragment's public view lifecycle with real state and mocked Android view boundaries. */
+@RunWith(RobolectricTestRunner::class)
+@Config(sdk = [Build.VERSION_CODES.P])
+class WebViewAuthorizationLifecycleContractTest {
+    private val host = Robolectric.buildActivity(FragmentActivity::class.java).setup()
+    private val activity = host.get()
+    private val fragment = spy(ResultCapturingFragment())
+    private val coordinator = mock<SwitchBrowserProtocolCoordinator>()
+    private val webView = mock<WebView>()
+    private val settings = mock<WebSettings>()
+    private val progress = mock<ProgressBar>()
+    private val root = mock<View>()
+    private val inflater = mock<LayoutInflater>()
+    private val flights = mock<IFlightsProvider>()
+    private lateinit var clients: MockedConstruction<AzureActiveDirectoryWebViewClient>
+    private lateinit var pageLoaded: OnPageLoadedCallback
+    private val requestUrl = "https://login.example.test/tenant/authorize?client_id=synthetic"
+    private val headers = hashMapOf("synthetic-header" to "synthetic-value")
+
+    @Before
+    fun setUp() {
+        val manager = mock<IFlightsManager>()
+        whenever(manager.getFlightsProvider(any())).thenReturn(flights)
+        CommonFlightsManager.initializeCommonFlightsManager(manager)
+        clients = Mockito.mockConstruction(AzureActiveDirectoryWebViewClient::class.java) { _, context ->
+            pageLoaded = context.arguments()[2] as OnPageLoadedCallback
+        }
+        doReturn(activity).whenever(fragment).activity
+        doReturn(activity).whenever(fragment).context
+        fragment.setSwitchBrowserProtocolCoordinator(coordinator)
+        whenever(webView.settings).thenReturn(settings)
+        whenever(settings.userAgentString).thenReturn("synthetic-agent")
+        whenever(root.findViewById<WebView>(R.id.common_auth_webview)).thenReturn(webView)
+        whenever(root.findViewById<ProgressBar>(R.id.common_auth_webview_progressbar)).thenReturn(progress)
+        whenever(inflater.inflate(R.layout.common_activity_authentication, null, false)).thenReturn(root)
+        whenever(webView.post(any())).thenAnswer {
+            it.getArgument<Runnable>(0).run()
+            true
+        }
+        fragment.extractState(state())
+    }
+
+    @After
+    fun tearDown() {
+        WebViewAuthorizationFragment.clearSwitchBrowserBundle()
+        clients.close()
+        CommonFlightsManager.resetFlightsManager()
+        DiagnosticContext.INSTANCE.clear()
+        host.pause().stop().destroy()
+    }
+
+    @Test
+    fun creatingViewLoadsAuthorizationUrlAndPreservesRequestHeaders() {
+        assertSame(root, fragment.onCreateView(inflater, null, null))
+
+        verify(webView).loadUrl(requestUrl, headers)
+        verify(clients.constructed().single()).setRequestUrl(requestUrl)
+        verify(clients.constructed().single()).setRequestHeaders(headers)
+        verify(progress).visibility = View.VISIBLE
+    }
+
+    @Test
+    fun viewSetupEnablesWebAuthenticationFeaturesAndUsesRestoredZoomSettings() {
+        fragment.extractState(state().apply {
+            putBoolean(WEB_VIEW_ZOOM_ENABLED, false)
+            putBoolean(WEB_VIEW_ZOOM_CONTROLS_ENABLED, false)
+        })
+
+        fragment.onCreateView(inflater, null, null)
+
+        verify(settings).javaScriptEnabled = true
+        verify(settings).domStorageEnabled = true
+        verify(settings).loadWithOverviewMode = true
+        verify(settings).useWideViewPort = true
+        verify(settings).builtInZoomControls = false
+        verify(settings).setSupportZoom(false)
+        verify(settings).userAgentString = argThat { startsWith("synthetic-agent") }
+        verify(webView).setWebViewClient(clients.constructed().single())
+    }
+
+    @Test
+    fun securityFlightDisablesFileContentAndGeolocationAccess() {
+        whenever(flights.isFlightEnabled(CommonFlight.ENABLE_WEBVIEW_SECURITY_SETTINGS)).thenReturn(true)
+
+        fragment.onCreateView(inflater, null, null)
+
+        verify(settings).allowFileAccess = false
+        verify(settings).allowContentAccess = false
+        verify(settings).allowFileAccessFromFileURLs = false
+        verify(settings).allowUniversalAccessFromFileURLs = false
+        verify(settings).setGeolocationEnabled(false)
+    }
+
+    @Test
+    fun defaultZoomSettingsRemainEnabledWhenNotPresentInSavedState() {
+        fragment.onCreateView(inflater, null, null)
+
+        verify(settings).builtInZoomControls = true
+        verify(settings).setSupportZoom(true)
+    }
+
+    @Test
+    fun completedPageHidesSpinnerAndInjectsTheExpectedUrlAndPostLoadScript() {
+        fragment.extractState(state().apply { putString(POST_PAGE_LOADED_URL, "syntheticPostLoad();") })
+        fragment.onCreateView(inflater, null, null)
+
+        pageLoaded.onPageLoaded("https://login.example.test/page?x=one two")
+
+        verify(progress).visibility = View.INVISIBLE
+        verify(webView).evaluateJavascript(
+            argThat { contains("https%3A%2F%2Flogin.example.test%2Fpage%3Fx%3Done+two") && contains("syntheticPostLoad();") },
+            isNull()
+        )
+    }
+
+    @Test
+    fun pageLoadedAfterTerminalResultDoesNotInjectJavascriptAgain() {
+        fragment.onCreateView(inflater, null, null)
+        fragment.sendResult(RawAuthorizationResult.fromResultCode(RawAuthorizationResult.ResultCode.CANCELLED))
+
+        pageLoaded.onPageLoaded(requestUrl)
+
+        verify(webView, never()).evaluateJavascript(any(), anyOrNull())
+    }
+
+    @Test
+    fun multiWindowSupportIsEnabledOnlyAfterThePageLoadsWhenFlighted() {
+        whenever(flights.isFlightEnabled(CommonFlight.ENABLE_WEBVIEW_MULTIPLE_WINDOWS)).thenReturn(true)
+        fragment.onCreateView(inflater, null, null)
+        verify(settings, never()).setSupportMultipleWindows(any())
+
+        pageLoaded.onPageLoaded(requestUrl)
+
+        verify(settings).setSupportMultipleWindows(true)
+    }
+
+    @Test
+    fun backNavigationUsesWebHistoryWithoutCancellingAuthorization() {
+        fragment.onCreateView(inflater, null, null)
+        whenever(webView.canGoBack()).thenReturn(true)
+
+        fragment.handleBackButtonPressed()
+
+        verify(webView).goBack()
+        assertNull(fragment.result)
+        assertFalse(fragment.finished)
+    }
+
+    @Test
+    fun backWithoutWebHistoryCancelsAndFinishesTheAuthorization() {
+        fragment.onCreateView(inflater, null, null)
+
+        fragment.handleBackButtonPressed()
+
+        assertEquals(RawAuthorizationResult.ResultCode.CANCELLED, fragment.result!!.resultCode)
+        assertTrue(fragment.finished)
+        verify(webView, never()).goBack()
+    }
+
+    @Test
+    fun stateRoundTripPreservesAuthorizationAndBrowserSettings() {
+        val authIntent = Intent("synthetic.authorization")
+        val input = state().apply {
+            putParcelable(AUTH_INTENT, authIntent)
+            putBoolean("pkeyAuthStatus", true)
+            putBoolean(WEB_VIEW_ZOOM_ENABLED, false)
+            putBoolean(WEB_VIEW_ZOOM_CONTROLS_ENABLED, false)
+            putBoolean(WEB_VIEW_WEB_CP_ENABLED, true)
+            putBoolean(SKIP_ONBOARDING_RECORDER_LOOKUP, true)
+            putString(POST_PAGE_LOADED_URL, "syntheticPostLoad();")
+        }
+        fragment.extractState(input)
+
+        val saved = Bundle()
+        fragment.onSaveInstanceState(saved)
+
+        assertEquals(requestUrl, saved.getString(REQUEST_URL))
+        assertEquals("msauth://synthetic.app/redirect", saved.getString(REDIRECT_URI))
+        assertEquals(authIntent, saved.getParcelable<Intent>(AUTH_INTENT))
+        assertEquals(headers, saved.getSerializable(REQUEST_HEADERS))
+        assertEquals("syntheticPostLoad();", saved.getString(POST_PAGE_LOADED_URL))
+        for (flag in listOf("pkeyAuthStatus", WEB_VIEW_WEB_CP_ENABLED, SKIP_ONBOARDING_RECORDER_LOOKUP)) {
+            assertTrue(flag, saved.getBoolean(flag))
+        }
+        assertFalse(saved.getBoolean(WEB_VIEW_ZOOM_ENABLED))
+        assertFalse(saved.getBoolean(WEB_VIEW_ZOOM_CONTROLS_ENABLED))
+    }
+
+    @Test
+    fun malformedSerializableHeadersFallBackToAnEmptyHeaderMap() {
+        fragment.extractState(state().apply { putSerializable(REQUEST_HEADERS, "not-a-header-map") })
+
+        fragment.onCreateView(inflater, null, null)
+
+        verify(webView).loadUrl(requestUrl, hashMapOf())
+    }
+
+    @Test
+    fun missingHeadersBecomeAnEmptyMapInsteadOfPreventingThePageLoad() {
+        fragment.extractState(state().apply { remove(REQUEST_HEADERS) })
+
+        fragment.onCreateView(inflater, null, null)
+
+        verify(webView).loadUrl(requestUrl, hashMapOf())
+    }
+
+    @Test
+    fun switchBrowserResumeConsumesThePendingBundleExactlyOnce() {
+        whenever(coordinator.isExpectingSwitchBrowserResume()).thenReturn(true)
+        val resume = Bundle().apply { putString("synthetic-resume", "value") }
+        WebViewAuthorizationFragment.setSwitchBrowserBundle(resume)
+
+        fragment.onResume()
+        fragment.onResume()
+
+        verify(coordinator, times(1)).processSwitchBrowserResumeAsync(requestUrl, resume)
+        assertNotNull(fragment.result!!.exception)
+        assertTrue(fragment.finished)
+    }
+
+    @Test
+    fun destroyingViewsClosesTheAuthUxBridgeSession() {
+        fragment.onCreateView(inflater, null, null)
+
+        fragment.onDestroyView()
+
+        verify(clients.constructed().single()).closeAuthUxBridgeSession()
+    }
+
+    @Test
+    fun destroyingFragmentCancelsSwitchBrowserWorkAndCertificateDiscovery() {
+        fragment.onCreateView(inflater, null, null)
+
+        fragment.onDestroy()
+
+        verify(coordinator).cancel()
+        verify(clients.constructed().single()).onDestroy()
+    }
+
+    @Test
+    fun webChromeClientSuppliesATransparentVideoPoster() {
+        fragment.onCreateView(inflater, null, null)
+        val chrome = argumentCaptor<WebChromeClient>()
+        verify(webView).webChromeClient = chrome.capture()
+
+        val poster = chrome.firstValue.defaultVideoPoster!!
+
+        assertEquals(10, poster.width)
+        assertEquals(10, poster.height)
+        assertEquals(0, poster.getPixel(0, 0))
+    }
+
+    private fun state() = Bundle().apply {
+        putString(DiagnosticContext.CORRELATION_ID, "00000000-0000-0000-0000-000000000001")
+        putString(REQUEST_URL, requestUrl)
+        putString(REDIRECT_URI, "msauth://synthetic.app/redirect")
+        putSerializable(REQUEST_HEADERS, HashMap(headers))
+    }
+
+    /** Captures the fragment-to-host boundary while preserving cancellation and result state. */
+    class ResultCapturingFragment : WebViewAuthorizationFragment() {
+        var result: RawAuthorizationResult? = null
+        var finished = false
+
+        public override fun sendResult(result: RawAuthorizationResult) {
+            this.result = result
+            mAuthResultSent = true
+        }
+
+        override fun finish() {
+            finished = true
+        }
+    }
+}
