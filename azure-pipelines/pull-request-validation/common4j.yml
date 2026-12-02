@@ -28,8 +28,13 @@ stages:
       steps:
       - checkout: self
         clean: true
+        ${{ if eq(variables['Build.Reason'], 'PullRequest') }}:
+          fetchDepth: 2
         submodules: recursive
         persistCredentials: True
+      - script: python azure-pipelines/code-coverage/pr_baseline.py
+        condition: and(succeeded(), eq(variables['Build.Reason'], 'PullRequest'))
+        displayName: Verify tested PR merge
       - bash: |
           echo "##vso[task.setvariable variable=ENV_VSTS_MVN_CRED_USERNAME]VSTS"
           echo "##vso[task.setvariable variable=ENV_VSTS_MVN_CRED_ACCESSTOKEN]$(System.AccessToken)"
@@ -75,13 +80,10 @@ stages:
           failIfCoverageEmpty: false
 
     - job: build_test_dev
-      displayName: Dev Branch Testing
+      displayName: Coverage Baseline Testing
       continueOnError: true
       steps:
-        - checkout: common-dev
-          clean: true
-          submodules: recursive
-          persistCredentials: True
+        - template: ../code-coverage/checkout-baseline.yml
         - bash: |
             echo "##vso[task.setvariable variable=ENV_VSTS_MVN_CRED_USERNAME]VSTS"
             echo "##vso[task.setvariable variable=ENV_VSTS_MVN_CRED_ACCESSTOKEN]$(System.AccessToken)"
@@ -111,11 +113,12 @@ stages:
           displayName: 'Print File Structure Tree'
         - publish: $(Build.SourcesDirectory)/common4j/build/reports/jacoco/test/jacocoTestReport.xml
           artifact: jacocoReportDev
-          displayName: 'Publish JaCoCo Report Artifact (Dev Branch)'
+          displayName: 'Publish JaCoCo Report Artifact (Baseline)'
 
   - template: ../code-coverage/compare-code-coverage.yml
     parameters:
       commonRepoAlias: self
+      verifyCommonPrBaseline: true
       dependsOn:
         - build_and_test
 ...

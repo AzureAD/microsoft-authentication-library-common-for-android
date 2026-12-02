@@ -1,0 +1,41 @@
+parameters:
+- name: consumer
+  type: string
+  values: [msal, broker]
+- name: resolveOnly
+  type: boolean
+  default: false
+- name: revision
+  type: string
+  default: ''
+
+steps:
+- checkout: self
+  path: common-ci
+  fetchDepth: 2
+  fetchTags: false
+- checkout: ${{ parameters.consumer }}
+  path: s
+  clean: true
+  persistCredentials: true
+  fetchTags: false
+- ${{ if eq(parameters.revision, '') }}:
+  - powershell: |
+      python "$env:PIPELINE_WORKSPACE\common-ci\azure-pipelines\pull-request-validation\consumer_checkout.py" resolve $env:CONSUMER
+      exit $LASTEXITCODE
+    workingDirectory: $(Pipeline.Workspace)/s
+    displayName: Resolve compatible ${{ parameters.consumer }} revision
+    name: selectConsumer
+    env:
+      CONSUMER: ${{ parameters.consumer }}
+- ${{ if not(parameters.resolveOnly) }}:
+  - powershell: |
+      python "$env:PIPELINE_WORKSPACE\common-ci\azure-pipelines\pull-request-validation\consumer_checkout.py" prepare $env:REVISION "$env:PIPELINE_WORKSPACE\common-ci"
+      exit $LASTEXITCODE
+    workingDirectory: $(Pipeline.Workspace)/s
+    displayName: Install tested Common in selected consumer
+    env:
+      ${{ if eq(parameters.revision, '') }}:
+        REVISION: $(selectConsumer.revision)
+      ${{ else }}:
+        REVISION: ${{ parameters.revision }}
