@@ -119,6 +119,7 @@ import io.opentelemetry.context.Scope;
 public class WebViewAuthorizationFragment extends AuthorizationFragment {
 
     private static final String TAG = WebViewAuthorizationFragment.class.getSimpleName();
+    private static final String COMPLIANCE_REMEDIATION_TAG = TAG + ":ComplianceRemediation";
 
     @VisibleForTesting
     private static final String PKEYAUTH_STATUS = "pkeyAuthStatus";
@@ -246,18 +247,18 @@ public class WebViewAuthorizationFragment extends AuthorizationFragment {
             mComplianceRemediationLauncher = registerForActivityResult(
                     new ActivityResultContracts.StartActivityForResult(),
                     result -> {
-                        Logger.info(TAG + ":ComplianceRemediation",
+                        Logger.info(COMPLIANCE_REMEDIATION_TAG,
                                 "Activity Result received; resultCode=" + result.getResultCode()
                                         + "; not an authentication decision.");
                         if (mComplianceRemediationHandler != null) {
                             mComplianceRemediationHandler.onRemediationActivityResult();
                         } else {
-                            Logger.info(TAG + ":ComplianceRemediation",
+                            Logger.info(COMPLIANCE_REMEDIATION_TAG,
                                     "Ignoring Activity Result without an active remediation handler.");
                         }
                     }
             );
-            Logger.info(TAG + ":ComplianceRemediation",
+            Logger.info(COMPLIANCE_REMEDIATION_TAG,
                     "Broker remediation flight admitted; Activity Result launcher registered.");
         }
     }
@@ -356,7 +357,7 @@ public class WebViewAuthorizationFragment extends AuthorizationFragment {
                     error -> new AuthorizationCompletionCallback()
                             .onChallengeResponseReceived(RawAuthorizationResult.fromThrowable(error)));
             mAADWebViewClient.setComplianceRemediationHandler(mComplianceRemediationHandler);
-            Logger.info(TAG + ":ComplianceRemediation",
+            Logger.info(COMPLIANCE_REMEDIATION_TAG,
                     "Request-scoped remediation handler attached to WebView client.");
         }
         setUpWebView(view, mAADWebViewClient);
@@ -377,12 +378,12 @@ public class WebViewAuthorizationFragment extends AuthorizationFragment {
     }
 
     private void recheckComplianceAuthorization(@NonNull final WebView webView) {
-        Logger.info(TAG + ":ComplianceRemediation", "Reissuing original authorize navigation.");
+        Logger.info(COMPLIANCE_REMEDIATION_TAG, "Reissuing original authorize navigation.");
         mAADWebViewClient.setRequestHeaders(mRequestHeaders);
         mAADWebViewClient.setRequestUrl(mAuthorizationRequestUrl);
         mProgressBar.setVisibility(View.VISIBLE);
         webView.loadUrl(mAuthorizationRequestUrl, mRequestHeaders);
-        Logger.info(TAG + ":ComplianceRemediation",
+        Logger.info(COMPLIANCE_REMEDIATION_TAG,
                 "Original authorize navigation issued; awaiting WebView outcome.");
     }
 
@@ -1017,7 +1018,7 @@ public class WebViewAuthorizationFragment extends AuthorizationFragment {
         if (mComplianceRemediationHandler == null && mComplianceRemediationLauncher == null) {
             return;
         }
-        Logger.info(TAG + ":ComplianceRemediation", "Clearing remediation resources; reason=" + reason + ".");
+        Logger.info(COMPLIANCE_REMEDIATION_TAG, "Clearing remediation resources; reason=" + reason + ".");
         if (mComplianceRemediationHandler != null) {
             mComplianceRemediationHandler.close();
             mComplianceRemediationHandler = null;
