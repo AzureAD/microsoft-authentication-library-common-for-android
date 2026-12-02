@@ -1116,4 +1116,14 @@ public enum AttributeName {
     pkeyauth_challenging_origin_source,
 
     //endregion
+
+    /**
+     * Whether {@code CommonFlight.OMIT_REFRESH_TOKEN_FROM_BROKER_ACCOUNTS_BUNDLE} was enabled when
+     * {@code MsalBrokerResultAdapter#bundleFromAccounts} serialized an account-list bundle.
+     * Boolean value ({@code true} or {@code false}); DataClassification: SystemMetadata.
+     * <p>
+     * Note: mirror this attribute name in Broker's {@code AttributeName} enum when consuming this
+     * Common change so the Broker OpenTelemetry exporter retains it on Broker spans.
+     */
+    omit_refresh_token_from_broker_accounts_bundle_flight_enabled
 }

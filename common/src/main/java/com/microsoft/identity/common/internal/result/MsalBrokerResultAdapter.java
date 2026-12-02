@@ -1315,17 +1315,40 @@ public class MsalBrokerResultAdapter implements IBrokerResultAdapter {
         return resultBundle.getString(AuthenticationConstants.Broker.BROKER_PACKAGE_NAME);
     }
 
+    /**
+     * Serializes a list of {@link ICacheRecord} entries into a broker account-list {@link Bundle}
+     * for account-query IPC responses (e.g., {@code getAccounts}, {@code getCurrentAccount},
+     * {@code provisionResourceAccount}).
+     * <p>
+     * Account-query APIs return account metadata and ID token claims only; downstream account
+     * consumers do not require refresh token credentials. When
+     * {@link CommonFlight#OMIT_REFRESH_TOKEN_FROM_BROKER_ACCOUNTS_BUNDLE} is enabled, any
+     * {@code RefreshTokenRecord} attached to the input records is intentionally omitted prior to
+     * IPC serialization.
+     *
+     * @param cacheRecords              the account cache records to serialize.
+     * @param negotiatedProtocolVersion the negotiated broker protocol version, used to determine
+     *                                  whether the serialized JSON payload may be gzip-compressed.
+     * @return a {@link Bundle} containing the serialized account list.
+     */
     @NonNull
     public Bundle bundleFromAccounts(@NonNull final List<ICacheRecord> cacheRecords,
                                      @Nullable final String negotiatedProtocolVersion) {
         final String methodTag = TAG + ":bundleFromAccounts";
         final Bundle resultBundle = new Bundle();
 
-        final List<ICacheRecord> recordsToSerialize =
-                CommonFlightsManager.INSTANCE.getFlightsProvider()
-                        .isFlightEnabled(CommonFlight.OMIT_REFRESH_TOKEN_FROM_BROKER_ACCOUNTS_BUNDLE)
-                        ? removeRefreshTokenFromCacheRecords(cacheRecords)
-                        : cacheRecords;
+        final boolean omitRefreshToken = CommonFlightsManager.INSTANCE.getFlightsProvider()
+                .isFlightEnabled(CommonFlight.OMIT_REFRESH_TOKEN_FROM_BROKER_ACCOUNTS_BUNDLE);
+        SpanExtension.current().setAttribute(
+                AttributeName.omit_refresh_token_from_broker_accounts_bundle_flight_enabled.name(),
+                omitRefreshToken
+        );
+
+        // Intentionally omit RefreshTokenRecord credentials from account-list IPC responses;
+        // account-query callers only consume account metadata and ID token claims.
+        final List<ICacheRecord> recordsToSerialize = omitRefreshToken
+                ? removeRefreshTokenFromCacheRecords(cacheRecords)
+                : cacheRecords;
 
         final String jsonString = JsonExtensions.getJsonStringFromICacheRecordList(recordsToSerialize);
         if (BrokerProtocolVersionUtil.canCompressBrokerPayloads(negotiatedProtocolVersion)) {

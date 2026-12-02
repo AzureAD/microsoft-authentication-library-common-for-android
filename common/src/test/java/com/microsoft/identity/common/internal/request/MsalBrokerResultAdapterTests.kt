@@ -41,11 +41,15 @@ import com.microsoft.identity.common.java.flighting.CommonFlightsManager
 import com.microsoft.identity.common.java.flighting.IFlightConfig
 import com.microsoft.identity.common.java.flighting.IFlightsManager
 import com.microsoft.identity.common.java.flighting.IFlightsProvider
+import com.microsoft.identity.common.java.opentelemetry.AttributeName
+import com.microsoft.identity.common.java.opentelemetry.SpanExtension
 import com.microsoft.identity.common.java.request.SdkType
 import com.microsoft.identity.common.java.result.LocalAuthenticationResult
 import com.microsoft.identity.common.java.telemetry.ClientDataInfo
 import com.microsoft.identity.common.java.util.SchemaUtil
 import com.microsoft.identity.internal.testutils.MockRecords
+import io.opentelemetry.api.trace.Span
+import io.opentelemetry.context.Context
 import lombok.SneakyThrows
 import org.json.JSONObject
 import org.junit.After
@@ -1128,6 +1132,51 @@ class MsalBrokerResultAdapterTests {
         val resourceAccountRecord = adapter.resourceAccountRecordFromBundle(bundle)
         assertEquals(accountRecord.homeAccountId, resourceAccountRecord.account.homeAccountId)
         assertNull(resourceAccountRecord.refreshToken)
+    }
+
+    private class RecordingSpan : Span by Span.getInvalid() {
+        val booleanAttributes = mutableMapOf<String, Boolean>()
+
+        override fun storeInContext(context: Context): Context = super.storeInContext(context)
+
+        override fun setAttribute(key: String, value: Boolean): Span {
+            booleanAttributes[key] = value
+            return this
+        }
+    }
+
+    @Test
+    fun testBundleFromAccounts_RecordsFlightStatusTelemetryAttribute() {
+        val adapter = MsalBrokerResultAdapter()
+        val record = CacheRecord.builder()
+            .account(MockRecords.getMockAccountRecord_AAD())
+            .idToken(MockRecords.getMockIdTokenRecord_AAD())
+            .refreshToken(MockRecords.getMockRefreshTokenRecord_AAD())
+            .build()
+
+        setOmitRefreshTokenFromAccountsBundleFlight(true)
+        val enabledSpan = RecordingSpan()
+        SpanExtension.makeCurrentSpan(enabledSpan).use {
+            adapter.bundleFromAccounts(listOf(record), "18.0")
+        }
+        assertEquals(
+            true,
+            enabledSpan.booleanAttributes[
+                AttributeName.omit_refresh_token_from_broker_accounts_bundle_flight_enabled.name
+            ]
+        )
+
+        setOmitRefreshTokenFromAccountsBundleFlight(false)
+        val disabledSpan = RecordingSpan()
+        SpanExtension.makeCurrentSpan(disabledSpan).use {
+            adapter.bundleFromAccounts(listOf(record), "18.0")
+        }
+        assertEquals(
+            false,
+            disabledSpan.booleanAttributes[
+                AttributeName.omit_refresh_token_from_broker_accounts_bundle_flight_enabled.name
+            ]
+        )
     }
 
 }

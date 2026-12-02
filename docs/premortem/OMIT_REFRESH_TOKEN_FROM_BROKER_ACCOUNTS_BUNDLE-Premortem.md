@@ -26,10 +26,33 @@
 
 ## Production monitoring
 
-- Dashboard/query and responsible monitor: Android Auth Client on-call / release owner monitoring Broker `GetAccounts` and `GetCurrentAccount` operation success and error rates in Kusto (`android_spans`).
-- Baseline, expected signal, and cohort/version filters: Filter to Broker versions containing the updated Common pin; compare `GetAccounts` / `GetCurrentAccount` success rate and client error counts against baseline.
-- Success and rollback thresholds: No attributable drop in `GetAccounts`, `GetCurrentAccount`, or `AcquireTokenSilent` success rates across stages.
-- Monitoring limitations: Account-bundle serialization happens in-process without a separate per-record span; operation-level health and client error telemetry serve as rollout signals.
+- Dashboard/query and responsible monitor: No dedicated standalone dashboard is required for this kill switch; Android Auth Client on-call / `pedroro` monitors Broker account-query health using Kusto (`https://idsharedeus2.kusto.windows.net`, database `ad-accounts-android-otel`, tables `android_spans` and `android_metrics`).
+- Success vs. failure categorization:
+  - **Broker dispatch (`android_spans` where `span_name == "BrokerOperationRequestDispatcher"` and `operation_name in ("GetAccountsMsalBrokerOperation", "GetCurrentAccountMsalBrokerOperation")`):**
+    - **Success:** `span_status == "OK"` (broker returned a serialized account bundle without throwing).
+    - **Failure:** `span_status == "ERROR"` (exception during protocol validation, cache lookup, or bundle serialization). Corroborated by `android_metrics` counters `failed_get_account_operation_count`, `failed_get_current_account_operation_count`, and `failed_broker_operation_requests_count`.
+  - **Client-side (`android_spans` where `span_name == "GetAccounts"`):**
+    - **Success:** `span_status == "OK"` (client deserialized the bundle via `getAccountsFromResultBundle` and adapted accounts).
+    - **Failure:** `span_status == "ERROR"` (for example, `invalid_broker_bundle` deserialization error or unexpected exception).
+- Flight-state telemetry: `MsalBrokerResultAdapter.bundleFromAccounts` records `AttributeName.omit_refresh_token_from_broker_accounts_bundle_flight_enabled` (`true`/`false`) on the current OpenTelemetry span. Mirror this attribute name in Broker's `AttributeName` enum during the Broker submodule bump so Broker's OpenTelemetry exporter retains it on active Broker spans.
+- Reference KQL query (Broker dispatch success/error rate by Broker version):
+
+```kql
+android_spans
+| where EventInfo_Time >= ago(7d)
+| where span_name == "BrokerOperationRequestDispatcher"
+| where operation_name in ("GetAccountsMsalBrokerOperation", "GetCurrentAccountMsalBrokerOperation")
+| summarize
+    total = count(),
+    ok = countif(span_status == "OK"),
+    errors = countif(span_status == "ERROR")
+  by bin(EventInfo_Time, 1h), operation_name, broker_version
+| extend error_rate_pct = round(100.0 * errors / total, 4)
+```
+
+- Baseline, expected signal, and cohort/version filters: Filter by `broker_version` for releases containing the updated Common pin and compare `error_rate_pct` and `failed_get_account_operation_count` against the preceding Broker release baseline.
+- Success and rollback thresholds: No attributable increase in `GetAccounts` or `GetCurrentAccount` error rate (`span_status == "ERROR"`) or `invalid_broker_bundle` client failures relative to the prior Broker release baseline.
+- Monitoring limitations: `BrokerOperationRequestDispatcher` does not call `SpanExtension.makeCurrentSpan()` (to avoid propagating its lower sampling rate to child spans), and `GetAccountsMsalBrokerOperation` does not currently open its own child span. Consequently, `omit_refresh_token_from_broker_accounts_bundle_flight_enabled` is emitted only when a caller has an active current span (such as `ProvisionResourceAccountOperation` or any future `GetAccounts` span); cohort attribution for `GetAccounts` primarily relies on `broker_version` plus ECS configuration state.
 
 ## Rollout and rollback
 
