@@ -7,6 +7,11 @@ Version 0.045.3324-RC1
 - [PATCH] Unify Native Auth V2 first-factor and MFA method selection, reject mismatched method challenges, and reject unsupported primary SMS sign-in before sending a challenge.
 - [MINOR] Add Samsung Internet Browser signing identities to AppRegistry behind default-off EnableSamsungBrowserSso, Fixes AB#3825751
 - [PATCH] Remove scopes and claims from Native Auth V2 authorization-code token-request APIs, always retaining the initial flow scopes for local cache metadata after sign-up or password reset.
+- [PATCH] [Bug fix] Correct Native Auth V2 MFA selection results, Fixes AB#3809168 (#3344)
+- [PATCH] Remove scopes and claims from Native Auth V2 token requests, fixes AB#3809042 (#3368)
+- [PATCH] Sanitize WebView SSL error diagnostics, Fixes AB#3828608 (#3366)
+- [MINOR] Add Samsung Browser SSO signing identities, Fixes AB#3825751 (#3360)
+- [MINOR] Add flight governance metadata and shared inventory (Fixes AB#3825810) (#3361)
 
 Version 25.1.0
 ----------
