@@ -77,7 +77,7 @@ steps:
     GOV_SOURCE_PATHS: ${{ convertToJson(parameters.sourcePaths) }}
     GOV_POLICY: ${{ parameters.policyPath }}
     GOV_REPORT_DIRECTORY: ${{ parameters.reportDirectory }}
-    GOV_JAVA_HOME: $(JAVA_HOME_17_X64)
+    GOV_JAVA_HOME: $(JAVA_HOME_21_X64)
 - task: PublishPipelineArtifact@1
   displayName: Publish flight-governance report
   condition: and(succeededOrFailed(), eq(variables['Build.Reason'], 'PullRequest'), eq(variables['flightGovernanceReportExists'], 'true'))
