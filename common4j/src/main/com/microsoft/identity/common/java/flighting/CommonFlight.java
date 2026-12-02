@@ -274,7 +274,7 @@ public enum CommonFlight implements IFlightConfig {
     @FlightMeta(
             owner = "androididentity",
             type = FlagType.RELEASE)
-    ENABLE_COMPLIANCE_REMEDIATION_RETURN("EnableComplianceRemediationReturn", false),
+    ENABLE_COMPLIANCE_REMEDIATION_RETURN("EnableComplianceRemediationReturn", true),
 
     /**
      * Flight to enable the WebView flow to not cancel and preserve WebView flow on SSL errors.
