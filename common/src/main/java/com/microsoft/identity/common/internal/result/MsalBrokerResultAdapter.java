@@ -409,16 +409,20 @@ public class MsalBrokerResultAdapter implements IBrokerResultAdapter {
             return null;
         }
 
-        final List<ICacheRecord> cacheRecordsWithoutRT = new ArrayList<>();
+        final List<ICacheRecord> cacheRecordsWithoutRT = new ArrayList<>(originalList.size());
         for (final ICacheRecord record : originalList) {
-            cacheRecordsWithoutRT.add(
-                    CacheRecord.builder()
-                            .account(record.getAccount())
-                            .idToken(record.getIdToken())
-                            .v1IdToken(record.getV1IdToken())
-                            .accessToken(record.getAccessToken())
-                            .build()
-            );
+            if (record == null || record.getRefreshToken() == null) {
+                cacheRecordsWithoutRT.add(record);
+            } else {
+                cacheRecordsWithoutRT.add(
+                        CacheRecord.builder()
+                                .account(record.getAccount())
+                                .idToken(record.getIdToken())
+                                .v1IdToken(record.getV1IdToken())
+                                .accessToken(record.getAccessToken())
+                                .build()
+                );
+            }
         }
 
         return cacheRecordsWithoutRT;
@@ -1317,7 +1321,13 @@ public class MsalBrokerResultAdapter implements IBrokerResultAdapter {
         final String methodTag = TAG + ":bundleFromAccounts";
         final Bundle resultBundle = new Bundle();
 
-        final String jsonString = JsonExtensions.getJsonStringFromICacheRecordList(cacheRecords);
+        final List<ICacheRecord> recordsToSerialize =
+                CommonFlightsManager.INSTANCE.getFlightsProvider()
+                        .isFlightEnabled(CommonFlight.OMIT_REFRESH_TOKEN_FROM_BROKER_ACCOUNTS_BUNDLE)
+                        ? removeRefreshTokenFromCacheRecords(cacheRecords)
+                        : cacheRecords;
+
+        final String jsonString = JsonExtensions.getJsonStringFromICacheRecordList(recordsToSerialize);
         if (BrokerProtocolVersionUtil.canCompressBrokerPayloads(negotiatedProtocolVersion)) {
             try {
                 byte[] bytes = GzipUtil.compressString(jsonString);
