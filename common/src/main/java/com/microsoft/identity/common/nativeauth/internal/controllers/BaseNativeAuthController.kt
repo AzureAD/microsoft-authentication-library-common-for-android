@@ -306,8 +306,7 @@ abstract class BaseNativeAuthController : BaseController() {
         )
         AgeAssuranceTargetValidator.validate(
             parametersWithScopes.claimsRequestJson,
-            tokenApiResult.tokenResponse.idToken,
-            parametersWithScopes.isLookupMode
+            tokenApiResult.tokenResponse.idToken
         )
         val records: List<ICacheRecord> = saveTokens(
             oAuth2Strategy,
