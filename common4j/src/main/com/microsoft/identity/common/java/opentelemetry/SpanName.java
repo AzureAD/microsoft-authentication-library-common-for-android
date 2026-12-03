@@ -171,14 +171,5 @@ public enum SpanName {
     /**
      * Broker Auth UX bridge lifetime guardrails, not authentication outcome or latency.
      */
-    AuthUxBridge,
-
-    /**
-     * Span name for serializing a broker account-list bundle in
-     * {@code MsalBrokerResultAdapter#bundleFromAccounts}. Covers {@code getAccounts},
-     * {@code getCurrentAccount}, and {@code provisionResourceAccount} serialization even when the
-     * caller has not installed an active parent span, recording effective flight state, whether a
-     * refresh token was omitted, and serialization outcome.
-     */
-    BundleFromAccounts
+    AuthUxBridge
 }

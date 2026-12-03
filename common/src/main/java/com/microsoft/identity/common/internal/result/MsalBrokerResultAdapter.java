@@ -1335,65 +1335,36 @@ public class MsalBrokerResultAdapter implements IBrokerResultAdapter {
     public Bundle bundleFromAccounts(@NonNull final List<ICacheRecord> cacheRecords,
                                      @Nullable final String negotiatedProtocolVersion) {
         final String methodTag = TAG + ":bundleFromAccounts";
-        final Span span = OTelUtility.createSpan(SpanName.BundleFromAccounts.name());
-        try {
-            final Bundle resultBundle = new Bundle();
+        final Bundle resultBundle = new Bundle();
 
-            final boolean omitRefreshToken = CommonFlightsManager.INSTANCE.getFlightsProvider()
-                    .isFlightEnabled(CommonFlight.OMIT_REFRESH_TOKEN_FROM_BROKER_ACCOUNTS_BUNDLE);
-            span.setAttribute(
-                    AttributeName.omit_refresh_token_from_broker_accounts_bundle_flight_enabled.name(),
-                    omitRefreshToken
-            );
+        // Intentionally omit RefreshTokenRecord credentials from account-list IPC responses;
+        // account-query callers only consume account metadata and ID token claims.
+        final List<ICacheRecord> recordsToSerialize =
+                CommonFlightsManager.INSTANCE.getFlightsProvider()
+                        .isFlightEnabled(CommonFlight.OMIT_REFRESH_TOKEN_FROM_BROKER_ACCOUNTS_BUNDLE)
+                        ? removeRefreshTokenFromCacheRecords(cacheRecords)
+                        : cacheRecords;
 
-            // Intentionally omit RefreshTokenRecord credentials from account-list IPC responses;
-            // account-query callers only consume account metadata and ID token claims.
-            boolean refreshTokenOmitted = false;
-            final List<ICacheRecord> recordsToSerialize;
-            if (omitRefreshToken) {
-                for (final ICacheRecord record : cacheRecords) {
-                    if (record != null && record.getRefreshToken() != null) {
-                        refreshTokenOmitted = true;
-                        break;
-                    }
-                }
-                recordsToSerialize = removeRefreshTokenFromCacheRecords(cacheRecords);
-            } else {
-                recordsToSerialize = cacheRecords;
-            }
-            span.setAttribute(
-                    AttributeName.refresh_token_omitted_from_broker_accounts_bundle.name(),
-                    refreshTokenOmitted
-            );
-
-            final String jsonString = JsonExtensions.getJsonStringFromICacheRecordList(recordsToSerialize);
-            if (BrokerProtocolVersionUtil.canCompressBrokerPayloads(negotiatedProtocolVersion)) {
-                try {
-                    byte[] bytes = GzipUtil.compressString(jsonString);
-                    Logger.info(methodTag, "Get accounts, raw payload size :"
-                            + jsonString.getBytes(AuthenticationConstants.CHARSET_UTF8).length + " compressed size " + bytes.length
-                    );
-                    resultBundle.putByteArray(BROKER_ACCOUNTS_COMPRESSED, bytes);
-                } catch (IOException e) {
-                    Logger.error(methodTag, " Failed to compress account list to bytes, sending as jsonString", e);
-                    resultBundle.putString(BROKER_ACCOUNTS, jsonString);
-                }
-            } else {
-                Logger.info(methodTag, "Broker protocol version: " + negotiatedProtocolVersion +
-                        " lower than compression changes, sending as string"
+        final String jsonString = JsonExtensions.getJsonStringFromICacheRecordList(recordsToSerialize);
+        if (BrokerProtocolVersionUtil.canCompressBrokerPayloads(negotiatedProtocolVersion)) {
+            try {
+                byte[] bytes = GzipUtil.compressString(jsonString);
+                Logger.info(methodTag, "Get accounts, raw payload size :"
+                        + jsonString.getBytes(AuthenticationConstants.CHARSET_UTF8).length + " compressed size " + bytes.length
                 );
+                resultBundle.putByteArray(BROKER_ACCOUNTS_COMPRESSED, bytes);
+            } catch (IOException e) {
+                Logger.error(methodTag, " Failed to compress account list to bytes, sending as jsonString", e);
                 resultBundle.putString(BROKER_ACCOUNTS, jsonString);
             }
-
-            span.setStatus(StatusCode.OK);
-            return resultBundle;
-        } catch (final Throwable t) {
-            span.setStatus(StatusCode.ERROR);
-            span.recordException(t);
-            throw t;
-        } finally {
-            span.end();
+        } else {
+            Logger.info(methodTag, "Broker protocol version: " + negotiatedProtocolVersion +
+                    " lower than compression changes, sending as string"
+            );
+            resultBundle.putString(BROKER_ACCOUNTS, jsonString);
         }
+
+        return resultBundle;
     }
 
     @NonNull
