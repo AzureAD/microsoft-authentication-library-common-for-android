@@ -26,6 +26,7 @@ package com.microsoft.identity.common.java.providers.oauth2;
 import com.google.gson.JsonArray;
 import com.google.gson.JsonObject;
 import com.microsoft.identity.common.java.exception.ClientException;
+import com.microsoft.identity.common.java.flighting.CommonFlightsManager;
 import com.nimbusds.jwt.JWTClaimsSet;
 import com.nimbusds.jwt.PlainJWT;
 
@@ -41,10 +42,11 @@ import java.util.concurrent.Executors;
 import java.util.concurrent.Future;
 
 import static org.junit.Assert.assertEquals;
+import static org.junit.Assert.assertFalse;
 import static org.junit.Assert.assertNull;
 import static org.junit.Assert.fail;
 
-public class AgeAssuranceTargetValidatorTest {
+public class AgeAssuranceTargetValidatorTest extends AgeAssuranceTargetValidationTestBase {
     public static String claims(final String... properties) {
         final JsonArray values = new JsonArray();
         for (final String property : properties) {
@@ -85,8 +87,8 @@ public class AgeAssuranceTargetValidatorTest {
                 AgeAssuranceTargetValidator.validate(request, token(receipt));
             }
             AgeAssuranceTargetValidator.validate(request, null);
+            AgeAssuranceTargetValidator.validate(request, "");
             assertMismatch(request, "not-a-token");
-            assertMismatch(request, "");
             assertMismatch(request, " ");
             assertMismatch(request, token("+mc"));
             assertMismatch(request, tokenWithNullReceipt());
@@ -141,7 +143,8 @@ public class AgeAssuranceTargetValidatorTest {
             AgeAssuranceTargetValidator.validate(request, "none", true);
             assertMismatch(request, "none");
             assertMismatch(request, "none", false);
-            for (final String invalid : Arrays.asList("NONE", " none", "", "not-a-token")) {
+            AgeAssuranceTargetValidator.validate(request, "", true);
+            for (final String invalid : Arrays.asList("NONE", " none", "not-a-token")) {
                 assertMismatch(request, invalid, true);
             }
         }
@@ -219,6 +222,32 @@ public class AgeAssuranceTargetValidatorTest {
             assertMismatch(claims(property), token("+mc"));
             assertMismatch(claims(property), null);
         }
+    }
+
+    @Test
+    public void defaultOffPreservesUntargetedBehaviorButStillChecksExplicitTargets() throws Exception {
+        CommonFlightsManager.INSTANCE.resetFlightsManager();
+        for (final String request : Arrays.asList(null, "", "{}", claims())) {
+            for (final String idToken : Arrays.asList(null, "", "not-a-token", token("+mc"),
+                    token("+all,-all"), tokenWithNullReceipt())) {
+                AgeAssuranceTargetValidator.validate(request, idToken);
+            }
+        }
+        AgeAssuranceTargetValidator.validate(claims("target-mc"), token("-mc"));
+        assertMismatch(claims("target-mc"), token("+sm"));
+        assertMismatch(claims("target-all"), token("+mc"));
+        assertMismatch(claims("target-mc"), "");
+        assertMismatch(claims("target-"), null);
+
+        enableUntargetedValidation();
+        assertMismatch(null, token("+mc"));
+        CommonFlightsManager.INSTANCE.resetFlightsManager();
+        AgeAssuranceTargetValidator.validate(null, token("+mc"));
+    }
+
+    @Test
+    public void targetMismatchIsNotCacheable() {
+        assertFalse(new ClientException(ClientException.AGE_ASSURANCE_TARGET_MISMATCH).isCacheable());
     }
 
     @Test

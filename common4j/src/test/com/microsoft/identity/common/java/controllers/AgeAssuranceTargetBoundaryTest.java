@@ -36,6 +36,8 @@ import com.microsoft.identity.common.java.providers.microsoft.MicrosoftTokenRequ
 import com.microsoft.identity.common.java.providers.oauth2.OAuth2Strategy;
 import com.microsoft.identity.common.java.providers.oauth2.TokenResponse;
 import com.microsoft.identity.common.java.providers.oauth2.TokenResult;
+import com.microsoft.identity.common.java.providers.oauth2.AgeAssuranceTargetValidationTestBase;
+import com.microsoft.identity.common.java.flighting.CommonFlightsManager;
 import com.microsoft.identity.common.java.result.AcquireTokenResult;
 import com.microsoft.identity.common.java.result.ILocalAuthenticationResult;
 
@@ -60,7 +62,7 @@ import static org.mockito.Mockito.when;
 import static org.mockito.Mockito.verify;
 import static org.mockito.Mockito.verifyNoInteractions;
 
-public class AgeAssuranceTargetBoundaryTest {
+public class AgeAssuranceTargetBoundaryTest extends AgeAssuranceTargetValidationTestBase {
     @Test
     public void receiptMismatchIsTerminalEvenAfterBrokerFallback() throws Exception {
         for (final BaseException fallback : new BaseException[]{
@@ -155,6 +157,42 @@ public class AgeAssuranceTargetBoundaryTest {
                 assertEquals(ClientException.AGE_ASSURANCE_TARGET_MISMATCH,
                         ((ClientException) converted.getResult()).getErrorCode());
             }
+        }
+    }
+
+    @Test
+    public void nullTokenResponseDoesNotBypassExplicitTargets() throws Exception {
+        final BaseController controller = mock(BaseController.class, Mockito.CALLS_REAL_METHODS);
+        final OAuth2Strategy strategy = mock(OAuth2Strategy.class);
+        final MicrosoftTokenRequest wireRequest = new MicrosoftTokenRequest();
+        final TokenResult result = mock(TokenResult.class);
+        when(result.getSuccess()).thenReturn(true);
+        when(strategy.requestToken(wireRequest)).thenReturn(result);
+        try {
+            controller.executeTokenRequest(strategy, wireRequest, parameters(claims("target-mc")));
+            fail("Explicit targets require an ID token, even in an empty successful response");
+        } catch (final ClientException exception) {
+            assertEquals(ClientException.AGE_ASSURANCE_TARGET_MISMATCH, exception.getErrorCode());
+        }
+    }
+
+    @Test
+    public void defaultOffPreservesUntargetedNetworkAndDeliveryResults() throws Exception {
+        CommonFlightsManager.INSTANCE.resetFlightsManager();
+        final BaseController controller = mock(BaseController.class, Mockito.CALLS_REAL_METHODS);
+        final OAuth2Strategy strategy = mock(OAuth2Strategy.class);
+        final MicrosoftTokenRequest wireRequest = new MicrosoftTokenRequest();
+        final TokenResponse response = new TokenResponse();
+        response.setIdToken(token("+mc"));
+        when(strategy.requestToken(wireRequest)).thenReturn(new TokenResult(response));
+        assertSame(response, controller.executeTokenRequest(
+                strategy, wireRequest, parameters(null)).getTokenResponse());
+        for (final boolean fromCache : new boolean[]{true, false}) {
+            final AcquireTokenResult result = success(response.getIdToken(), fromCache);
+            final CommandResult converted = CommandDispatcher.getCommandResultFromTokenResult(
+                    result, parameters(null));
+            assertEquals(CommandResult.ResultStatus.COMPLETED, converted.getStatus());
+            assertSame(result.getLocalAuthenticationResult(), converted.getResult());
         }
     }
 

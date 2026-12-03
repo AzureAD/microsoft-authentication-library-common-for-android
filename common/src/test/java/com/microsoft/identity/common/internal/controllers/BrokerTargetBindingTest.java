@@ -44,8 +44,10 @@ import com.microsoft.identity.common.java.commands.parameters.SilentTokenCommand
 import com.microsoft.identity.common.java.dto.AccountRecord;
 import com.microsoft.identity.common.java.dto.IdTokenRecord;
 import com.microsoft.identity.common.java.exception.ClientException;
+import com.microsoft.identity.common.java.flighting.CommonFlightsManager;
 import com.microsoft.identity.common.java.interfaces.IPlatformComponents;
 import com.microsoft.identity.common.java.request.SdkType;
+import com.microsoft.identity.common.java.providers.oauth2.AgeAssuranceTargetValidationTestBase;
 import com.nimbusds.jwt.JWTClaimsSet;
 import com.nimbusds.jwt.PlainJWT;
 
@@ -57,6 +59,7 @@ import java.util.Arrays;
 import java.util.Collections;
 
 import static org.junit.Assert.assertEquals;
+import static org.junit.Assert.assertTrue;
 import static org.junit.Assert.fail;
 import static org.mockito.ArgumentMatchers.any;
 import static org.mockito.Mockito.doReturn;
@@ -67,16 +70,24 @@ import static org.mockito.Mockito.verify;
 import static org.mockito.Mockito.verifyNoInteractions;
 
 @RunWith(RobolectricTestRunner.class)
-public class BrokerTargetBindingTest {
+public class BrokerTargetBindingTest extends AgeAssuranceTargetValidationTestBase {
     @Test
     public void silentBrokerCachedSuccessIsValidated() throws Exception {
         for (final String claims : new String[]{null, "{}",
                 "{\"id_token\":{\"xms_agvs\":{\"additionalProperties\":[\"target-mc\"]}}}"}) {
-            assertSilentBrokerReceiptRejected(claims);
+            assertSilentBrokerReceipt(claims, true);
         }
     }
 
-    private void assertSilentBrokerReceiptRejected(final String claims) throws Exception {
+    @Test
+    public void defaultOffPreservesUntargetedBrokerResultsButNotExplicitMismatches() throws Exception {
+        CommonFlightsManager.INSTANCE.resetFlightsManager();
+        assertSilentBrokerReceipt(null, false);
+        assertSilentBrokerReceipt(
+                "{\"id_token\":{\"xms_agvs\":{\"additionalProperties\":[\"target-mc\"]}}}", true);
+    }
+
+    private void assertSilentBrokerReceipt(final String claims, final boolean reject) throws Exception {
         final IPlatformComponents components =
                 MockPlatformComponentsFactory.getNonFunctionalBuilder().build();
         final IdTokenRecord idToken = new IdTokenRecord();
@@ -124,9 +135,14 @@ public class BrokerTargetBindingTest {
                 .claimsRequestJson(claims)
                 .build();
         try {
-            controller.acquireTokenSilent(parameters);
-            fail("A broker cache hit must not bypass target binding");
+            assertTrue(controller.acquireTokenSilent(parameters).getSucceeded());
+            if (reject) {
+                fail("A broker cache hit must not bypass target binding");
+            }
         } catch (final ClientException exception) {
+            if (!reject) {
+                throw exception;
+            }
             assertEquals(ClientException.AGE_ASSURANCE_TARGET_MISMATCH, exception.getErrorCode());
         }
         verify(fallback, never()).communicateToBroker(any());

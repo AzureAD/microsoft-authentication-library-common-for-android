@@ -39,7 +39,10 @@ import com.microsoft.identity.common.java.dto.IdTokenRecord;
 import com.microsoft.identity.common.java.dto.RefreshTokenRecord;
 import com.microsoft.identity.common.java.exception.ClientException;
 import com.microsoft.identity.common.java.providers.oauth2.OAuth2Strategy;
+import com.microsoft.identity.common.java.providers.oauth2.AgeAssuranceTargetValidationTestBase;
 import com.microsoft.identity.common.java.request.SdkType;
+import com.microsoft.identity.common.java.telemetry.Telemetry;
+import com.microsoft.identity.common.java.telemetry.TelemetryEventStrings;
 import com.microsoft.identity.common.nativeauth.internal.controllers.NativeAuthMsalController;
 import com.nimbusds.jwt.JWTClaimsSet;
 import com.nimbusds.jwt.PlainJWT;
@@ -56,6 +59,7 @@ import static org.junit.Assert.assertEquals;
 import static org.junit.Assert.fail;
 import static org.mockito.ArgumentMatchers.any;
 import static org.mockito.ArgumentMatchers.anyString;
+import static org.mockito.ArgumentMatchers.argThat;
 import static org.mockito.ArgumentMatchers.isNull;
 import static org.mockito.ArgumentMatchers.same;
 import static org.mockito.Mockito.mock;
@@ -65,7 +69,7 @@ import static org.mockito.Mockito.verify;
 import static org.mockito.Mockito.when;
 
 @RunWith(RobolectricTestRunner.class)
-public class LocalTargetBindingTest {
+public class LocalTargetBindingTest extends AgeAssuranceTargetValidationTestBase {
     @Test
     public void mismatchedCacheReceiptFailsBeforeRefreshOnOrNetwork() throws Exception {
         for (final BaseController controller : new BaseController[]{
@@ -121,7 +125,8 @@ public class LocalTargetBindingTest {
         try (final MockedStatic<LibraryConfiguration> configuration =
                      mockStatic(LibraryConfiguration.class);
              final MockedStatic<CommandDispatcher> dispatcher =
-                     mockStatic(CommandDispatcher.class)) {
+                     mockStatic(CommandDispatcher.class);
+             final MockedStatic<Telemetry> telemetry = mockStatic(Telemetry.class)) {
             configuration.when(LibraryConfiguration::getInstance).thenReturn(libraryConfiguration);
             try {
                 controller.acquireTokenSilent(parameters);
@@ -131,6 +136,13 @@ public class LocalTargetBindingTest {
                         exception.getErrorCode());
             }
             dispatcher.verifyNoInteractions();
+            if (controller instanceof LocalMSALController) {
+                telemetry.verify(() -> Telemetry.emit(argThat(event ->
+                        ClientException.AGE_ASSURANCE_TARGET_MISMATCH.equals(
+                                event.getProperties().get(TelemetryEventStrings.Key.ERROR_CODE))
+                                && TelemetryEventStrings.Api.LOCAL_ACQUIRE_TOKEN_SILENT.equals(
+                                event.getProperties().get(TelemetryEventStrings.Key.API_ID)))));
+            }
             verify(strategy, never()).requestToken(any());
             verify(cache, never()).removeCredential(any());
         }

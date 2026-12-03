@@ -477,9 +477,16 @@ public class LocalMSALController extends BaseController {
                 true
         );
         // Reject before the refresh-on path can schedule background token acquisition.
-        AgeAssuranceTargetValidator.validate(
-                parametersWithScopes.getClaimsRequestJson(), localResult.getIdToken(),
-                parametersWithScopes.isLookupMode());
+        try {
+            AgeAssuranceTargetValidator.validate(
+                    parametersWithScopes.getClaimsRequestJson(), localResult.getIdToken(),
+                    parametersWithScopes.isLookupMode());
+        } catch (final ClientException exception) {
+            Telemetry.emit(new ApiEndEvent()
+                    .putException(exception)
+                    .putApiId(TelemetryEventStrings.Api.LOCAL_ACQUIRE_TOKEN_SILENT));
+            throw exception;
+        }
         acquireTokenSilentResult.setLocalAuthenticationResult(localResult);
     }
 

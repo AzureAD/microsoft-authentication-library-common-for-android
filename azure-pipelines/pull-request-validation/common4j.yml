@@ -52,14 +52,9 @@ stages:
         displayName: Run the unit tests.
         inputs:
           cwd: $(Build.SourcesDirectory)/common-java-root
-          tasks: common4j:jacocoTestReport flight-governance:test flight-governance:installDist -Psugar=true -PmockApiUrl=$(MOCK_API_URL) -PnativeAuthConfigString=$(NATIVE_AUTH_CONFIG_STRING)
+          tasks: common4j:jacocoTestReport flight-governance:test -Psugar=true -PmockApiUrl=$(MOCK_API_URL) -PnativeAuthConfigString=$(NATIVE_AUTH_CONFIG_STRING)
           javaHomeOption: JDKVersion
           jdkVersionOption: 1.17
-      - template: ../templates/steps/flight-governance.yml
-        parameters:
-          repositoryLabel: common
-          sourcePaths:
-          - common4j/src/main/com/microsoft/identity/common/java/flighting/CommonFlight.java
       - script: tree "$(Build.SourcesDirectory)" /F /A
         displayName: 'Print File Structure Tree'
       - publish: $(Build.SourcesDirectory)/common4j/build/reports/jacoco/test/jacocoTestReport.xml
@@ -112,6 +107,37 @@ stages:
         - publish: $(Build.SourcesDirectory)/common4j/build/reports/jacoco/test/jacocoTestReport.xml
           artifact: jacocoReportDev
           displayName: 'Publish JaCoCo Report Artifact (Dev Branch)'
+
+  - stage: flight_governance
+    displayName: Flight Governance
+    dependsOn: []
+    condition: and(succeeded(), eq(variables['Build.Reason'], 'PullRequest'))
+    jobs:
+    - job: flight_governance
+      displayName: Check Flight Governance
+      steps:
+      - checkout: self
+        clean: true
+        submodules: recursive
+        persistCredentials: True
+      - bash: |
+          echo "##vso[task.setvariable variable=ENV_VSTS_MVN_CRED_USERNAME]VSTS"
+          echo "##vso[task.setvariable variable=ENV_VSTS_MVN_CRED_ACCESSTOKEN]$(System.AccessToken)"
+        displayName: 'Set VSTS Fields in Environment'
+      - task: Gradle@2
+        displayName: Build flight-governance tooling
+        inputs:
+          cwd: $(Build.SourcesDirectory)/common-java-root
+          tasks: flight-governance:installDist
+          publishJUnitResults: false
+          javaHomeOption: JDKVersion
+          jdkVersionOption: 1.17
+      - template: ../templates/steps/flight-governance.yml
+        parameters:
+          repositoryLabel: common
+          failOnFindings: true
+          sourcePaths:
+          - common4j/src/main/com/microsoft/identity/common/java/flighting/CommonFlight.java
 
   - template: ../code-coverage/compare-code-coverage.yml
     parameters:

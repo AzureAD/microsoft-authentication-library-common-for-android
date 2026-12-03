@@ -29,6 +29,8 @@ import com.google.gson.JsonParseException;
 import com.google.gson.JsonParser;
 import com.microsoft.identity.common.java.exception.ClientException;
 import com.microsoft.identity.common.java.exception.ServiceException;
+import com.microsoft.identity.common.java.flighting.CommonFlight;
+import com.microsoft.identity.common.java.flighting.CommonFlightsManager;
 import com.microsoft.identity.common.java.result.AcquireTokenResult;
 
 import java.util.Map;
@@ -44,9 +46,11 @@ import static com.microsoft.identity.common.java.AuthenticationConstants.Broker.
  * This does not interpret age-assurance status or outcome signs, authorize API access, or inspect
  * access tokens. Target names are opaque; "all" is a literal identity, not a wildcard.
  * Matching ignores identity case and order, but requires a plus or minus sign on every returned
- * identity. With no explicit targets, only an absent/empty receipt or a single signed "all"
- * identity is accepted. Malformed, duplicate, or extra receipt entries are rejected regardless of
- * status, including unknown status (TU0). A matching negative entry is a valid receipt, not
+ * identity. With no explicit targets, validation is gated by the default-off
+ * ValidateUntargetedAgeAssuranceReceipts flight; when enabled, only an absent/empty receipt or a
+ * single signed "all" identity is accepted. When validation applies, malformed, duplicate, or
+ * extra receipt entries are rejected regardless of status, including unknown status (TU0).
+ * A matching negative entry is a valid receipt, not
  * evidence of adult authorization.
  */
 public final class AgeAssuranceTargetValidator {
@@ -79,8 +83,9 @@ public final class AgeAssuranceTargetValidator {
 
     /**
      * Validates the ID token against an immutable, operation-local claims JSON string.
-     * Without explicit ID-token targets, a genuinely absent ID token is allowed. A present token
-     * must have no receipt, an empty string receipt, or exactly one signed "all" identity.
+     * Without explicit ID-token targets, legacy behavior is retained unless untargeted validation
+     * is flighted on. In that case, an absent/empty ID token is allowed; a present token must have
+     * no receipt, an empty string receipt, or exactly one signed "all" identity.
      *
      * @throws ClientException with age_assurance_target_mismatch when the receipt is malformed,
      *                        duplicated, missing for explicit targets, or does not match the set
@@ -98,9 +103,13 @@ public final class AgeAssuranceTargetValidator {
                                 @Nullable final String idToken,
                                 final boolean isLookupMode) throws ClientException {
         final Set<String> requested = requestedTargets(claimsRequestJson);
-        if (requested.isEmpty() && (idToken == null
-                || (isLookupMode && LOOKUP_MODE_ID_TOKEN_VALUE.equals(idToken)))) {
-            return;
+        if (requested.isEmpty()) {
+            if (!CommonFlightsManager.INSTANCE.getFlightsProvider().isFlightEnabled(
+                    CommonFlight.VALIDATE_UNTARGETED_AGE_ASSURANCE_RECEIPTS)
+                    || idToken == null || idToken.isEmpty()
+                    || (isLookupMode && LOOKUP_MODE_ID_TOKEN_VALUE.equals(idToken))) {
+                return;
+            }
         }
 
         final Map<String, ?> tokenClaims;

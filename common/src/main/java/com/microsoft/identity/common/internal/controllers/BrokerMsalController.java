@@ -419,7 +419,7 @@ public class BrokerMsalController extends BaseController {
             // If the request is from MSALCPP , OAuth2TokenCache will be null.
             if (parameters.getOAuth2TokenCache() != null && !BrokerProtocolVersionUtil.canSupportMsaAccountsInBroker(negotiatedBrokerProtocolVersion)) {
                 saveMsaAccountToCache(resultBundle, (MsalOAuth2TokenCache) parameters.getOAuth2TokenCache(),
-                        parameters.getClaimsRequestJson());
+                        parameters.getClaimsRequestJson(), parameters.isLookupMode());
             }
         } catch (final BaseException | ExecutionException e) {
             Telemetry.emit(
@@ -1592,14 +1592,15 @@ public class BrokerMsalController extends BaseController {
      */
     private void saveMsaAccountToCache(final @NonNull Bundle resultBundle,
                                        @SuppressWarnings(WarningType.rawtype_warning) final @NonNull MsalOAuth2TokenCache msalOAuth2TokenCache,
-                                       final @Nullable String claimsRequestJson) throws BaseException {
+                                       final @Nullable String claimsRequestJson,
+                                       final boolean isLookupMode) throws BaseException {
         final String methodTag = TAG + ":saveMsaAccountToCache";
 
         final BrokerResult brokerResult = new MsalBrokerResultAdapter().brokerResultFromBundle(resultBundle);
 
         if (resultBundle.getBoolean(AuthenticationConstants.Broker.BROKER_REQUEST_V2_SUCCESS) &&
                 AzureActiveDirectoryAudience.MSA_MEGA_TENANT_ID.equalsIgnoreCase(brokerResult.getTenantId())) {
-            AgeAssuranceTargetValidator.validate(claimsRequestJson, brokerResult.getIdToken());
+            AgeAssuranceTargetValidator.validate(claimsRequestJson, brokerResult.getIdToken(), isLookupMode);
             Logger.info(methodTag, "Result returned for MSA Account, saving to cache");
 
             if (StringUtil.isNullOrEmpty(brokerResult.getClientInfo())) {

@@ -32,6 +32,7 @@ import com.microsoft.identity.common.java.nativeauth.providers.NativeAuthV2OAuth
 import com.microsoft.identity.common.java.nativeauth.providers.responses.signin.SignInTokenApiResult
 import com.microsoft.identity.common.java.providers.microsoft.microsoftsts.MicrosoftStsTokenResponse
 import com.microsoft.identity.common.java.providers.oauth2.OAuth2TokenCache
+import com.microsoft.identity.common.java.providers.oauth2.AgeAssuranceTargetValidationTestBase
 import com.nimbusds.jwt.JWTClaimsSet
 import com.nimbusds.jwt.PlainJWT
 import io.mockk.every
@@ -41,7 +42,7 @@ import org.junit.Assert.assertEquals
 import org.junit.Assert.fail
 import org.junit.Test
 
-class NativeAuthTargetBindingTest {
+class NativeAuthTargetBindingTest : AgeAssuranceTargetValidationTestBase() {
     private class Controller : BaseNativeAuthController() {
         fun complete(
             strategy: NativeAuthOAuth2Strategy,
