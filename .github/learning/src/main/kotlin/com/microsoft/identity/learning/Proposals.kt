@@ -45,6 +45,7 @@ internal object Codec {
     }
 
     fun state(text: String): State {
+        ensure(text.toByteArray(Charsets.UTF_8).size <= MAX_CHECKPOINT_BYTES, "Checkpoint exceeds the byte limit")
         val root = Json.parse(text).obj()
         root.fields(setOf("version", "repository", "pendingPrs", "decisions"), setOf("active", "lastNoProposalFingerprint"))
         ensure(root.number("version") == 1L, "Unsupported checkpoint version")
@@ -67,7 +68,8 @@ internal object Codec {
                 }
             }
         }
-        ensure(pending.size <= 500 && decisions.size <= 10_000, "Checkpoint exceeds the pilot bound")
+        ensure(pending.size <= MAX_PENDING_PRS && decisions.size <= MAX_CHECKPOINT_DECISIONS,
+            "Checkpoint exceeds the pilot bound")
         ensure(decisions.map { it.evidenceId }.distinct().size == decisions.size, "Duplicate checkpoint disposition")
         val fingerprint = root.get("lastNoProposalFingerprint")?.takeUnless { it.isJsonNull }?.let {
             root.text("lastNoProposalFingerprint").also { value ->
@@ -76,6 +78,12 @@ internal object Codec {
         }
         return State(repository = root.text("repository"), pendingPrs = pending, decisions = decisions, active = active,
             lastNoProposalFingerprint = fingerprint)
+    }
+
+    fun encodeState(state: State): String {
+        val text = Json.encode(state)
+        state(text)
+        return text
     }
 }
 
@@ -97,10 +105,7 @@ internal class Validator(private val repository: Repository) {
             val supporting = rule.evidenceIds.map { id ->
                 packet.evidence.singleOrNull { it.id == id } ?: throw LearningFailure("Unverifiable evidence citation")
             }
-            val independent = supporting.map { it.citation.pr }.distinct().size >= 2 &&
-                supporting.map { it.citation.location.commit }.distinct().size >= 2 &&
-                supporting.map { it.citation.location.path to it.citation.codeHash }.distinct().size >= 2
-            ensure(independent || supporting.any { it.severe && it.citation.actorId in policy.ownerIds },
+            ensure(hasIndependentWitnesses(supporting) || supporting.any { it.severe && it.citation.actorId in policy.ownerIds },
                 "Rules need independent PR/code support or owner-approved severe capture")
             Safety.verify(rule.statement, policy)
             for (edit in rule.edits) {
@@ -136,15 +141,25 @@ internal class Validator(private val repository: Repository) {
 }
 
 internal data class Bundle(val version: Int = 1, val repository: String, val baseSha: String, val stateSha: String?,
-    val proposal: Proposal)
+    val proposal: Proposal, val evidenceFingerprint: String? = null, val synthesized: Boolean = false)
 
 internal fun bundle(text: String): Bundle {
     val root = Json.parse(text).obj()
-    root.fields(setOf("version", "repository", "baseSha", "proposal"), setOf("stateSha"))
+    root.fields(setOf("version", "repository", "baseSha", "proposal"),
+        setOf("stateSha", "evidenceFingerprint", "synthesized"))
     ensure(root.number("version") == 1L, "Unsupported publication version")
+    val fingerprint = root.get("evidenceFingerprint")?.takeUnless { it.isJsonNull }?.let {
+        root.text("evidenceFingerprint").also { value ->
+            ensure(value.matches(Regex("[0-9a-f]{64}")), "Invalid bundle evidence fingerprint")
+        }
+    }
+    val synthesized = root.get("synthesized")?.takeUnless { it.isJsonNull }?.let {
+        root.flag("synthesized")
+    } ?: false
     return Bundle(repository = root.text("repository"), baseSha = root.text("baseSha"),
         stateSha = root.get("stateSha")?.takeUnless { it.isJsonNull }?.asString,
-        proposal = Codec.proposal(root.get("proposal").toString()))
+        proposal = Codec.proposal(root.get("proposal").toString()),
+        evidenceFingerprint = fingerprint, synthesized = synthesized)
 }
 
 internal class Publisher(private val repository: Repository, private val now: java.time.Instant) {
@@ -160,9 +175,9 @@ internal class Publisher(private val repository: Repository, private val now: ja
         }
         ensure(state.repository == repository.policy.repository, "Checkpoint belongs to a different repository")
         if (state.active == null) {
-            val proposals = (repository.openLearningPulls() +
+            val proposals = (repository.openLearningPulls().filter(repository.policy::isLearningPull) +
                 repository.recentPulls(now.minus(repository.policy.lookbackDays.toLong(), java.time.temporal.ChronoUnit.DAYS))
-                    .filter { it.head.startsWith(repository.policy.proposalPrefix) &&
+                    .filter { repository.policy.isLearningPull(it) &&
                         it.closedAt?.isBefore(now.minus(repository.policy.lookbackDays.toLong(),
                             java.time.temporal.ChronoUnit.DAYS)) == false }).distinctBy { it.number }
             ensure(proposals.count { it.open } <= 1, "Multiple active learning PRs require reconciliation")
@@ -211,12 +226,20 @@ internal class Publisher(private val repository: Repository, private val now: ja
         }
         val validated = Validator(repository).validate(packet, input.proposal)
         if (validated.files.isEmpty()) {
-            val next = if (packet.hasSignal) packet.nextState.copy(lastNoProposalFingerprint = evidenceFingerprint(packet))
-                else packet.nextState
+            val next = if (packet.hasSignal) {
+                ensure(input.synthesized && input.evidenceFingerprint != null &&
+                    input.evidenceFingerprint == packet.evidenceFingerprint,
+                    "Qualifying evidence was not evaluated by synthesis; rerun preparation")
+                packet.nextState.copy(lastNoProposalFingerprint = packet.evidenceFingerprint)
+            } else {
+                packet.nextState
+            }
             save(next, previous, packet.baseSha)
             return "checkpointed"
         }
         val branch = policy.proposalPrefix + hash(input.baseSha + "/" + input.stateSha + "/" + Json.encode(input.proposal)).take(16)
+        val ids = input.proposal.rules.flatMap { it.evidenceIds }.distinct()
+        Codec.encodeState(packet.nextState.copy(active = Active(Long.MAX_VALUE, branch, ids)))
         val manifest = Json.encode(mapOf("bundle" to input,
             "sourcePrs" to input.proposal.rules.flatMap { rule -> rule.evidenceIds.map { id ->
                 packet.evidence.single { it.id == id }.citation.pr } }.distinct()))
@@ -231,13 +254,12 @@ internal class Publisher(private val repository: Repository, private val now: ja
                 "Proposal branch changed; refusing to overwrite human edits")
         }
         val number = repository.createDraft(branch, body(validated))
-        val ids = input.proposal.rules.flatMap { it.evidenceIds }.distinct()
         save(packet.nextState.copy(active = Active(number, branch, ids)), previous, packet.baseSha)
         return "draft_created"
     }
 
     private suspend fun save(state: State, previous: String?, base: String) {
-        val text = Json.encode(state)
+        val text = Codec.encodeState(state)
         if (previous != null && repository.source(statePath, previous) == text) return
         val next = repository.commit(previous ?: base, mapOf(statePath to text),
             "Checkpoint review-learning evidence\n\nCo-authored-by: Copilot App <223556219+Copilot@users.noreply.github.com>")

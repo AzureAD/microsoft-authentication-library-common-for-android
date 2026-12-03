@@ -133,14 +133,15 @@ internal class Extractor(private val repository: Repository, private val now: In
     suspend fun extract(state: State, stateSha: String?): Packet {
         ensure(state.repository == policy.repository && state.version == 1, "Checkpoint repository/version mismatch")
         val base = repository.baseSha()
-        val open = repository.openLearningPulls()
+        val open = repository.openLearningPulls().filter(policy::isLearningPull)
         ensure(open.size <= 1, "Multiple active learning PRs require human reconciliation")
         var next = state.copy(decisions = state.decisions.filter {
             !Instant.parse(it.recordedAt).isBefore(now.minus(180, ChronoUnit.DAYS))
         })
         if (state.active != null) {
             val prior = repository.pull(state.active.number)
-            ensure(prior.head == state.active.head && prior.base == policy.base, "Learning PR identity changed")
+            ensure(prior.head == state.active.head && prior.base == policy.base && prior.headRepository == policy.repository,
+                "Learning PR identity changed")
             if (!prior.open) {
                 if (prior.merged) repository.requireHumanApproval(prior)
                 next = next.copy(active = null, decisions = (next.decisions +
@@ -150,7 +151,7 @@ internal class Extractor(private val repository: Repository, private val now: In
         }
         val pulls = (repository.recentPulls(now.minus(policy.lookbackDays.toLong(), ChronoUnit.DAYS)) +
             next.pendingPrs.map { repository.pull(it) }).distinctBy { it.number }
-        ensure(pulls.size <= 500, "Pending evidence exceeds the pilot bound")
+        ensure(pulls.size <= MAX_PENDING_PRS, "Pending evidence exceeds the pilot bound")
         val candidates = mutableListOf<Evidence>()
         val pending = mutableListOf<Long>()
         for (pull in pulls) {
@@ -175,11 +176,10 @@ internal class Extractor(private val repository: Repository, private val now: In
         }
         ensure(candidates.size <= 80, "Evidence batch exceeds the pilot bound")
         next = next.copy(pendingPrs = pending.distinct())
-        val independent = candidates.map { it.citation.pr }.distinct().size >= 2 &&
-            candidates.map { it.citation.location.commit }.distinct().size >= 2 &&
-            candidates.map { it.citation.location.path to it.citation.codeHash }.distinct().size >= 2
-        val signal = independent || candidates.any { it.severe }
-        val unchanged = next.lastNoProposalFingerprint == hash(base + "/" + candidates.map { it.id }.sorted().joinToString("/"))
+        val signal = hasIndependentWitnesses(candidates) || candidates.any { it.severe }
+        val guidance = if (signal && open.isEmpty()) guidanceSnapshot(repository, base) else emptyMap()
+        val fingerprint = if (signal && open.isEmpty()) evidenceFingerprint(guidance, candidates) else null
+        val unchanged = fingerprint != null && next.lastNoProposalFingerprint == fingerprint
         val reason = when {
             open.isNotEmpty() -> "active_guidance_pr"
             !signal -> "no_qualifying_signal"
@@ -187,6 +187,7 @@ internal class Extractor(private val repository: Repository, private val now: In
             else -> "qualified_human_evidence"
         }
         return Packet(repository = policy.repository, baseSha = base, stateSha = stateSha,
-            hasSignal = signal && open.isEmpty() && !unchanged, reason = reason, evidence = candidates, nextState = next)
+            hasSignal = signal && open.isEmpty() && !unchanged, reason = reason, evidence = candidates, nextState = next,
+            evidenceFingerprint = fingerprint, guidance = guidance)
     }
 }

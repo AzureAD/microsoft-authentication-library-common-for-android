@@ -151,12 +151,16 @@ internal class GitHub(
             number.toInt()
         }
 
-    private fun parsePull(value: JsonObject): Pull = Pull(
-        value.number("number"), actor(value.get("user")?.takeIf { it.isJsonObject }?.obj()), value.getAsJsonObject("base").text("ref"),
-        value.getAsJsonObject("head").text("ref"), Instant.parse(value.text("updated_at")),
-        optionalText(value, "merged_at") != null, value.text("state") == "open",
-        value.getAsJsonObject("head").text("sha"), value.text("html_url"),
-        optionalText(value, "closed_at")?.let(Instant::parse))
+    private fun parsePull(value: JsonObject): Pull {
+        val head = value.getAsJsonObject("head")
+        val headRepository = head.get("repo")?.takeIf { it.isJsonObject }?.obj()?.let { optionalText(it, "full_name") }
+        return Pull(
+            value.number("number"), actor(value.get("user")?.takeIf { it.isJsonObject }?.obj()),
+            value.getAsJsonObject("base").text("ref"), head.text("ref"), Instant.parse(value.text("updated_at")),
+            optionalText(value, "merged_at") != null, value.text("state") == "open",
+            head.text("sha"), value.text("html_url"),
+            optionalText(value, "closed_at")?.let(Instant::parse), headRepository)
+    }
 
     override suspend fun baseSha(): String = branchSha(policy.base) ?: throw LearningFailure("Missing target branch")
 
@@ -170,7 +174,7 @@ internal class GitHub(
 
     override suspend fun openLearningPulls(): List<Pull> =
         pages("$repo/pulls?state=open&base=${encoded(policy.base)}").map(::parsePull)
-            .filter { it.head.startsWith(policy.proposalPrefix) }
+            .filter(policy::isLearningPull)
 
     override suspend fun changedPaths(number: Long): Set<String> =
         pages("$repo/pulls/$number/files").map { it.text("filename") }.toSet()
@@ -247,9 +251,9 @@ internal class GitHub(
             throw SourceTooLarge()
         }
         ensure(value.text("type") == "file" && value.text("encoding") == "base64", "Unsupported source object")
-        if (value.number("size") > 128_000) throw SourceTooLarge()
+        if (value.number("size") > MAX_SOURCE_BYTES) throw SourceTooLarge()
         val decoded = Base64.getDecoder().decode(value.text("content").replace("\n", ""))
-        if (decoded.size > 128_000) throw SourceTooLarge()
+        if (decoded.size > MAX_SOURCE_BYTES) throw SourceTooLarge()
         return Charsets.UTF_8.newDecoder().decode(java.nio.ByteBuffer.wrap(decoded)).toString()
     }
 

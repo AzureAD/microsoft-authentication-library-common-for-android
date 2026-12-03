@@ -248,6 +248,45 @@ internal class AdapterTest {
             listOf(Decision("a".repeat(64), "accepted", now.toString())), lastNoProposalFingerprint = "b".repeat(64))
         assertEquals(state, Codec.state(Json.encode(state)))
         fails { Codec.state(Json.encode(state.copy(decisions = listOf(state.decisions.single().copy(recordedAt = "invalid"))))) }
+        fails { bundle(Json.encode(mapOf("version" to 1, "repository" to policy.repository, "baseSha" to "a".repeat(40),
+            "proposal" to mapOf("version" to 1, "rules" to emptyList<Any>()), "evidenceFingerprint" to "not-a-sha"))) }
+        fails { bundle(Json.encode(mapOf("version" to 1, "repository" to policy.repository, "baseSha" to "a".repeat(40),
+            "proposal" to mapOf("version" to 1, "rules" to emptyList<Any>()), "synthesized" to "true"))) }
+    }
+
+    @Test fun githubPullDiscoveryPreservesHeadRepositoryAndExcludesForkLearningPrs() = runBlocking {
+        fun pullJson(number: Long, headRef: String, headRepo: Map<String, Any>?): Map<String, Any?> = mapOf(
+            "number" to number,
+            "user" to mapOf("id" to testPublisherBotId, "type" to "Bot"),
+            "base" to mapOf("ref" to policy.base),
+            "head" to mapOf("ref" to headRef, "sha" to number.toString(16).padStart(40, '0'), "repo" to headRepo),
+            "updated_at" to now.toString(),
+            "merged_at" to null,
+            "closed_at" to null,
+            "state" to "open",
+            "html_url" to "${policy.web}/pull/$number"
+        )
+        val openPulls = listOf(
+            pullJson(10, "${policy.proposalPrefix}same-repo", mapOf("full_name" to policy.repository)),
+            pullJson(11, "${policy.proposalPrefix}fork-pr", mapOf("full_name" to "contributor/repo")),
+            pullJson(12, "${policy.proposalPrefix}deleted-fork", null),
+            pullJson(13, "feature/unrelated", mapOf("full_name" to policy.repository))
+        )
+        val github = GitHub(policy, Transport { _, path, _ ->
+            when {
+                path.contains("state=open") -> Response(200, Json.encode(openPulls))
+                path.contains("state=closed") -> Response(200, Json.encode(openPulls.map {
+                    it + ("state" to "closed") + ("closed_at" to now.toString())
+                }))
+                else -> Response(200, "[]")
+            }
+        })
+        val open = github.openLearningPulls()
+        assertEquals(listOf(10L), open.map { it.number })
+        assertEquals(policy.repository, open.single().headRepository)
+        val closed = github.recentPulls(now.minusSeconds(3600))
+        assertEquals(mapOf(10L to policy.repository, 11L to "contributor/repo", 12L to null, 13L to policy.repository),
+            closed.associate { it.number to it.headRepository })
     }
 
     @Test fun commandInspectAndPrepareWriteOnlySanitizedBundlesAndRejectWrongRepositoryOrPublication() = runBlocking {

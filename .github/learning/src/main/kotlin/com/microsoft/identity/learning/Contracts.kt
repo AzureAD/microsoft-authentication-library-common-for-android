@@ -33,6 +33,11 @@ import java.math.BigDecimal
 import java.security.MessageDigest
 import java.time.Instant
 
+internal const val MAX_SOURCE_BYTES = 128_000
+internal const val MAX_CHECKPOINT_BYTES = MAX_SOURCE_BYTES
+internal const val MAX_PENDING_PRS = 500
+internal const val MAX_CHECKPOINT_DECISIONS = 750
+
 internal open class LearningFailure(message: String) : RuntimeException(message)
 internal class SourceTooLarge : LearningFailure("Source file exceeds the limit")
 
@@ -177,6 +182,9 @@ internal data class Policy(
     fun human(actor: Actor): Boolean =
         actor.type == "User" && actor.id in humanIds + ownerIds && actor.id !in automationIds
 
+    fun isLearningPull(pull: Pull): Boolean =
+        pull.base == base && pull.headRepository == repository && pull.head.startsWith(proposalPrefix)
+
     companion object {
         fun parse(text: String): Policy {
             val root = Json.parse(text).obj()
@@ -206,7 +214,8 @@ internal data class Policy(
 
 internal data class Actor(val id: Long, val type: String)
 internal data class Pull(val number: Long, val author: Actor, val base: String, val head: String, val updated: Instant,
-    val merged: Boolean, val open: Boolean, val headSha: String, val url: String, val closedAt: Instant? = null)
+    val merged: Boolean, val open: Boolean, val headSha: String, val url: String, val closedAt: Instant? = null,
+    val headRepository: String? = null)
 internal data class Comment(val id: Long, val kind: String, val pr: Long, val actor: Actor, val body: String,
     val url: String, val path: String? = null, val commit: String? = null, val line: Int? = null,
     val rootId: Long? = null, val threadResolved: Boolean? = null, val automated: Boolean = false,
@@ -222,14 +231,28 @@ internal data class Active(val number: Long, val head: String, val evidenceIds: 
 internal data class State(val version: Int = 1, val repository: String, val pendingPrs: List<Long> = emptyList(),
     val decisions: List<Decision> = emptyList(), val active: Active? = null, val lastNoProposalFingerprint: String? = null)
 internal data class Packet(val version: Int = 1, val repository: String, val baseSha: String, val stateSha: String?,
-    val hasSignal: Boolean, val reason: String, val evidence: List<Evidence>, val nextState: State)
+    val hasSignal: Boolean, val reason: String, val evidence: List<Evidence>, val nextState: State,
+    val evidenceFingerprint: String? = null, val guidance: Map<String, String> = emptyMap())
 internal data class Edit(val path: String, val before: String, val after: String)
 internal data class Rule(val id: String, val statement: String, val evidenceIds: List<String>, val edits: List<Edit>)
 internal data class Proposal(val version: Int, val rules: List<Rule>)
 internal data class Validated(val packet: Packet, val proposal: Proposal, val files: Map<String, String>)
 
-internal fun evidenceFingerprint(packet: Packet): String =
-    hash(packet.baseSha + "/" + packet.evidence.map { it.id }.sorted().joinToString("/"))
+internal fun hasIndependentWitnesses(evidence: List<Evidence>): Boolean =
+    evidence.map { it.citation.pr }.distinct().size >= 2 &&
+        evidence.map { it.citation.location.commit }.distinct().size >= 2 &&
+        evidence.map { it.citation.codeHash }.distinct().size >= 2
+
+internal suspend fun guidanceSnapshot(repository: Repository, baseSha: String): Map<String, String> =
+    repository.policy.guidancePaths.sorted().associateWith { path ->
+        repository.source(path, baseSha) ?: throw LearningFailure("Approved guidance is missing")
+    }
+
+internal fun evidenceFingerprint(guidance: Map<String, String>, evidence: List<Evidence>): String =
+    hash(Json.encode(mapOf(
+        "guidance" to guidance.toSortedMap().mapValues { (_, content) -> hash(content) },
+        "evidence" to evidence.map { it.id }.sorted()
+    )))
 
 internal suspend fun Repository.requireHumanApproval(pull: Pull) {
     val latest = mutableMapOf<Long, Pair<Instant, Comment>>()

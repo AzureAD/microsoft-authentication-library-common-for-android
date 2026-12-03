@@ -53,7 +53,7 @@ internal class MemoryRepository : Repository {
         val commit = number.toString(16).padStart(40, '0')
         val path = "src/Case$number.kt"
         pulls[number] = Pull(number, Actor(3, "User"), "dev", "fix-$number", now, true, false, commit,
-            "${policy.web}/pull/$number")
+            "${policy.web}/pull/$number", headRepository = policy.repository)
         paths[number] = setOf(path)
         files[path to commit] = "// case $number\nval contract = \"$number\"\nreturn contract\n"
         val comment = Comment(number * 10, "inline", number, actor, body,
@@ -65,7 +65,7 @@ internal class MemoryRepository : Repository {
     override suspend fun baseSha(): String = base
     override suspend fun recentPulls(since: Instant): List<Pull> = pulls.values.filter { !it.open && !it.updated.isBefore(since) }
     override suspend fun pull(number: Long): Pull = pulls[number] ?: throw LearningFailure("Unknown PR")
-    override suspend fun openLearningPulls(): List<Pull> = pulls.values.filter { it.open && it.head.startsWith(policy.proposalPrefix) }
+    override suspend fun openLearningPulls(): List<Pull> = pulls.values.filter { it.open && policy.isLearningPull(it) }
     override suspend fun changedPaths(number: Long): Set<String> = paths[number] ?: emptySet()
     override suspend fun comments(number: Long): List<Comment> = notes[number] ?: emptyList()
     override suspend fun comment(kind: String, id: Long, pr: Long): Comment? = notes[pr]?.singleOrNull { it.kind == kind && it.id == id }
@@ -93,7 +93,7 @@ internal class MemoryRepository : Repository {
         if (failDraft) throw LearningFailure("Injected draft failure")
         val number = ++counter
         pulls[number] = Pull(number, Actor(testPublisherBotId, "Bot"), policy.base, branch, now, false, true, branches.getValue(branch),
-            "${policy.web}/pull/$number")
+            "${policy.web}/pull/$number", headRepository = policy.repository)
         return number
     }
     override suspend fun verifyPublicationPolicy() { ensure(permitted, "Publication protection unavailable") }
@@ -263,6 +263,22 @@ internal class LearningTest {
             proposal(source).rules.single().copy(evidenceIds = listOf("fabricated"))))) } }
     }
 
+    @Test fun identicalCodeCopiedToDifferentPathsDoesNotQualifyInExtractionOrValidation() = runBlocking {
+        val repository = MemoryRepository()
+        val first = repository.add(1)
+        val second = repository.add(2)
+        val identicalSnippet = "// shared copy\nval contract = \"same\"\nreturn contract\n"
+        repository.files[first.path!! to first.commit!!] = identicalSnippet
+        repository.files[second.path!! to second.commit!!] = identicalSnippet
+        val extracted = packet(repository)
+        assertEquals(2, extracted.evidence.size)
+        assertNotEquals(extracted.evidence[0].citation.location.path, extracted.evidence[1].citation.location.path)
+        assertEquals(extracted.evidence[0].citation.codeHash, extracted.evidence[1].citation.codeHash)
+        assertFalse(extracted.hasSignal)
+        assertEquals("no_qualifying_signal", extracted.reason)
+        fails { runBlocking { Validator(repository).validate(extracted.copy(hasSignal = true), proposal(extracted)) } }
+    }
+
     @Test fun validatorRejectsTraversalAmbiguousAndOverlappingEdits() = runBlocking {
         val repository = MemoryRepository().also { it.add(1); it.add(2) }
         val source = packet(repository)
@@ -410,19 +426,161 @@ internal class LearningTest {
         assertTrue(repository.openLearningPulls().isEmpty())
     }
 
-    @Test fun emptyProposalCheckpointsOnlyTheSnapshotAndReevaluatesWhenFeedbackChanges() = runBlocking {
+    @Test fun emptyProposalCheckpointsGuidanceAndEvidenceAndIgnoresUnrelatedDevCommits() = runBlocking {
         val repository = MemoryRepository().also { it.add(1); it.add(2) }
-        val source = packet(repository)
-        Publisher(repository, now).publish(Bundle(repository = policy.repository, baseSha = source.baseSha,
-            stateSha = null, proposal = Proposal(1, emptyList())))
+        val (prepared, summary) = Learner(repository, now).prepare { Engine { """{"version":1,"rules":[]}""" } }
+        assertEquals(true, summary["hasSignal"])
+        assertTrue(prepared.synthesized)
+        assertNotNull(prepared.evidenceFingerprint)
+        assertEquals("checkpointed", Publisher(repository, now).publish(prepared))
         val (state, stateSha) = Publisher(repository, now).checkpoint()
         assertTrue(state.decisions.isEmpty())
-        assertNotNull(state.lastNoProposalFingerprint)
+        assertEquals(prepared.evidenceFingerprint, state.lastNoProposalFingerprint)
         val unchanged = Extractor(repository, now).extract(state, stateSha)
         assertFalse(unchanged.hasSignal)
         assertEquals("unchanged_evidence", unchanged.reason)
+
+        // An unrelated dev commit with byte-identical approved guidance must not retrigger synthesis.
+        val newBase = "b".repeat(40)
+        repository.base = newBase
+        repository.files[topic to newBase] = "## Invariants\nOld guidance.\n"
+        val afterUnrelatedCommit = Extractor(repository, now).extract(state, stateSha)
+        assertFalse(afterUnrelatedCommit.hasSignal)
+        assertEquals("unchanged_evidence", afterUnrelatedCommit.reason)
+        Learner(repository, now).prepare { throw AssertionError("Unrelated dev commit must not invoke synthesis") }
+
+        // Updating approved guidance invalidates the empty-result fingerprint.
+        val updatedGuidanceBase = "c".repeat(40)
+        repository.base = updatedGuidanceBase
+        repository.files[topic to updatedGuidanceBase] = "## Invariants\nUpdated guidance.\n"
+        assertTrue(Extractor(repository, now).extract(state, stateSha).hasSignal)
+
+        // Restoring the guidance content restores unchanged_evidence; editing feedback invalidates it.
+        repository.files[topic to updatedGuidanceBase] = "## Invariants\nOld guidance.\n"
+        assertFalse(Extractor(repository, now).extract(state, stateSha).hasSignal)
         repository.notes[1] = repository.notes.getValue(1).map { it.copy(body = it.body + " New verified context.") }
         assertTrue(Extractor(repository, now).extract(state, stateSha).hasSignal)
+    }
+
+    @Test fun publishNeverRecordsUnevaluatedEvidenceAsAnEmptySynthesisResult() = runBlocking {
+        val repository = MemoryRepository().also { it.add(1) }
+        val noSignal = packet(repository)
+        val inspectBundle = Bundle(repository = policy.repository, baseSha = noSignal.baseSha, stateSha = null,
+            proposal = Proposal(1, emptyList()), evidenceFingerprint = noSignal.evidenceFingerprint, synthesized = false)
+
+        // New qualifying feedback arrives after inspect (which skipped synthesis) without changing dev or stateSha.
+        repository.add(2)
+        fails { runBlocking { Publisher(repository, now).publish(inspectBundle) } }
+        assertTrue(repository.writes.isEmpty())
+
+        // Model evaluates snapshot F1 and returns empty rules, then feedback changes to F2 before publish.
+        val (evaluatedF1, _) = Learner(repository, now).prepare { Engine { """{"version":1,"rules":[]}""" } }
+        assertTrue(evaluatedF1.synthesized)
+        repository.notes[2] = repository.notes.getValue(2).map { it.copy(body = it.body + " Additional detail.") }
+        fails { runBlocking { Publisher(repository, now).publish(evaluatedF1) } }
+        assertTrue(repository.writes.isEmpty())
+        assertTrue(packet(repository).hasSignal)
+
+        // Stale baseSha is still rejected even when guidance contents are byte-identical.
+        val (evaluatedF2, _) = Learner(repository, now).prepare { Engine { """{"version":1,"rules":[]}""" } }
+        val movedBase = "d".repeat(40)
+        repository.base = movedBase
+        repository.files[topic to movedBase] = "## Invariants\nOld guidance.\n"
+        fails { runBlocking { Publisher(repository, now).publish(evaluatedF2) } }
+        assertTrue(repository.writes.isEmpty())
+    }
+
+    @Test fun forkPrsWithLearningPrefixAreExcludedFromOpenAndClosedRecovery() = runBlocking {
+        val repository = MemoryRepository().also { it.add(1); it.add(2) }
+        val openFork = Pull(501, Actor(777, "User"), policy.base, "${policy.proposalPrefix}example", now,
+            merged = false, open = true, headSha = "e".repeat(40), url = "${policy.web}/pull/501",
+            headRepository = "contributor/microsoft-authentication-library-common-for-android")
+        val closedFork = Pull(502, Actor(777, "User"), policy.base, "${policy.proposalPrefix}closed-fork", now,
+            merged = false, open = false, headSha = "f".repeat(40), url = "${policy.web}/pull/502",
+            closedAt = now, headRepository = "contributor/microsoft-authentication-library-common-for-android")
+        val deletedFork = Pull(503, Actor(777, "User"), policy.base, "${policy.proposalPrefix}deleted-fork", now,
+            merged = false, open = false, headSha = "9".repeat(40), url = "${policy.web}/pull/503",
+            closedAt = now, headRepository = null)
+        repository.pulls[openFork.number] = openFork
+        repository.pulls[closedFork.number] = closedFork
+        repository.pulls[deletedFork.number] = deletedFork
+
+        // Defense-in-depth: even if openLearningPulls returns a fork PR, checkpoint and extractor exclude it.
+        val leakyOpen = object : Repository by repository {
+            override suspend fun openLearningPulls(): List<Pull> =
+                repository.pulls.values.filter { it.open && it.head.startsWith(policy.proposalPrefix) }
+        }
+        val (state, stateSha) = Publisher(leakyOpen, now).checkpoint()
+        assertNull(state.active)
+        assertTrue(state.decisions.isEmpty())
+        val extracted = Extractor(leakyOpen, now).extract(state, stateSha)
+        assertTrue(extracted.hasSignal)
+        assertEquals("qualified_human_evidence", extracted.reason)
+        val input = Bundle(repository = policy.repository, baseSha = extracted.baseSha, stateSha = stateSha,
+            proposal = proposal(extracted), evidenceFingerprint = extracted.evidenceFingerprint, synthesized = true)
+        assertEquals("draft_created", Publisher(leakyOpen, now).publish(input))
+
+        // A same-repository PR with the learning prefix from an unapproved actor still fails closed.
+        val rogueSameRepo = Pull(504, Actor(777, "User"), policy.base, "${policy.proposalPrefix}rogue", now,
+            merged = false, open = false, headSha = "8".repeat(40), url = "${policy.web}/pull/504",
+            closedAt = now, headRepository = policy.repository)
+        val sameRepoCheck = MemoryRepository().also { it.pulls[rogueSameRepo.number] = rogueSameRepo }
+        fails { runBlocking { Publisher(sameRepoCheck, now).checkpoint() } }
+    }
+
+    @Test fun checkpointSizeAndDecisionLimitsPreventSavingUnreadableState() = runBlocking {
+        val repository = MemoryRepository().also { it.add(1); it.add(2) }
+        val maxDecisions = (1..MAX_CHECKPOINT_DECISIONS).map { index ->
+            Decision(index.toString(16).padStart(64, '0'), "accepted", "2026-11-08T00:00:00.123456789Z")
+        }
+        val boundaryState = State(
+            repository = policy.repository,
+            pendingPrs = (1L..MAX_PENDING_PRS.toLong()).toList(),
+            decisions = maxDecisions,
+            active = Active(999, "${policy.proposalPrefix}0123456789abcdef",
+                (1..80).map { it.toString(16).padStart(64, 'a') }),
+            lastNoProposalFingerprint = "b".repeat(64)
+        )
+        val encoded = Codec.encodeState(boundaryState)
+        assertTrue("Boundary checkpoint must fit in source read limit",
+            encoded.toByteArray(Charsets.UTF_8).size <= MAX_CHECKPOINT_BYTES)
+        val base64 = Base64.getEncoder().encodeToString(encoded.toByteArray(Charsets.UTF_8))
+        val github = GitHub(policy, Transport { _, _, _ ->
+            Response(200, """{"type":"file","encoding":"base64","size":${encoded.toByteArray(Charsets.UTF_8).size},"content":"$base64"}""")
+        })
+        assertEquals(boundaryState, Codec.state(github.source(".github/review-learning-state.json", "a".repeat(40))!!))
+
+        // Exceeding decision limit fails before committing when Publisher.publish tries to save.
+        val existingSha = "c".repeat(40)
+        val fullState = State(repository = policy.repository, decisions = maxDecisions,
+            active = Active(700, "${policy.proposalPrefix}full", listOf("f".repeat(64))))
+        repository.branches[policy.stateBranch] = existingSha
+        repository.files[".github/review-learning-state.json" to existingSha] = Codec.encodeState(fullState)
+        repository.pulls[700] = Pull(700, Actor(testPublisherBotId, "Bot"), policy.base, "${policy.proposalPrefix}full",
+            now, merged = false, open = false, headSha = "7".repeat(40), url = "${policy.web}/pull/700",
+            closedAt = now, headRepository = policy.repository)
+        val (loaded, loadedSha) = Publisher(repository, now).checkpoint()
+        val afterClose = Extractor(repository, now).extract(loaded, loadedSha)
+        assertEquals(MAX_CHECKPOINT_DECISIONS + 1, afterClose.nextState.decisions.size)
+        val bundle = Bundle(repository = policy.repository, baseSha = afterClose.baseSha, stateSha = loadedSha,
+            proposal = Proposal(1, emptyList()), evidenceFingerprint = afterClose.evidenceFingerprint, synthesized = true)
+        fails { runBlocking { Publisher(repository, now).publish(bundle) } }
+        assertTrue(repository.writes.isEmpty())
+
+        // Draft publication also fails before creating a branch or PR if the resulting checkpoint exceeds bounds.
+        val draftBundle = Bundle(repository = policy.repository, baseSha = afterClose.baseSha, stateSha = loadedSha,
+            proposal = proposal(afterClose), evidenceFingerprint = afterClose.evidenceFingerprint, synthesized = true)
+        fails { runBlocking { Publisher(repository, now).publish(draftBundle) } }
+        assertTrue(repository.writes.isEmpty())
+        assertTrue(repository.openLearningPulls().isEmpty())
+
+        // Exceeding UTF-8 byte limit even with <= MAX_CHECKPOINT_DECISIONS fails both encodeState and state().
+        val oversizedByBytes = boundaryState.copy(
+            active = Active(999, "${policy.proposalPrefix}${"x".repeat(20_000)}", boundaryState.active!!.evidenceIds)
+        )
+        assertTrue(Json.encode(oversizedByBytes).toByteArray(Charsets.UTF_8).size > MAX_CHECKPOINT_BYTES)
+        fails { Codec.encodeState(oversizedByBytes) }
+        fails { Codec.state(Json.encode(oversizedByBytes)) }
     }
 
     @Test fun botStaleOrSupersededApprovalsCannotQualifyMergedGuidance() = runBlocking {
