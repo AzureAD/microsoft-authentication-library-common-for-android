@@ -38,6 +38,16 @@ import lombok.NonNull;
  */
 public enum CommonFlight implements IFlightConfig {
     /**
+     * Validates unsolicited age-assurance receipts on requests without explicit targets.
+     * Explicit target validation is independent of this flight. Hosts without a flights
+     * provider retain legacy untargeted behavior.
+     */
+    @FlightMeta(
+            owner = "mohaibrahim",
+            type = FlagType.RELEASE)
+    VALIDATE_UNTARGETED_AGE_ASSURANCE_RECEIPTS("ValidateUntargetedAgeAssuranceReceipts", false),
+
+    /**
      * Allows registered Island production browser identities to request Browser SSO headers.
      * Disabled by default; the Broker Browser SSO entry point also requires its global SSO flight.
      */

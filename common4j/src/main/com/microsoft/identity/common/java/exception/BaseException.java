@@ -59,6 +59,7 @@ public class BaseException extends Exception implements IErrorInformation, ITele
             Arrays.asList(
                     ErrorStrings.DEVICE_NETWORK_NOT_AVAILABLE,
                     ClientException.INTERRUPTED_OPERATION,
+                    ClientException.AGE_ASSURANCE_TARGET_MISMATCH,
                     ClientException.INVALID_BROKER_BUNDLE,
                     ClientException.IO_ERROR));
 
