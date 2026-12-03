@@ -1125,5 +1125,17 @@ public enum AttributeName {
      * Note: mirror this attribute name in Broker's {@code AttributeName} enum when consuming this
      * Common change so the Broker OpenTelemetry exporter retains it on Broker spans.
      */
-    omit_refresh_token_from_broker_accounts_bundle_flight_enabled
+    omit_refresh_token_from_broker_accounts_bundle_flight_enabled,
+
+    /**
+     * Whether at least one input {@code ICacheRecord} in
+     * {@code MsalBrokerResultAdapter#bundleFromAccounts} carried a non-null
+     * {@code RefreshTokenRecord} that was omitted before IPC serialization.
+     * Boolean value ({@code true} or {@code false}); contains no tokens or account identifiers;
+     * DataClassification: SystemMetadata.
+     * <p>
+     * Note: mirror this attribute name in Broker's {@code AttributeName} enum when consuming this
+     * Common change so the Broker OpenTelemetry exporter retains it on Broker spans.
+     */
+    refresh_token_omitted_from_broker_accounts_bundle
 }

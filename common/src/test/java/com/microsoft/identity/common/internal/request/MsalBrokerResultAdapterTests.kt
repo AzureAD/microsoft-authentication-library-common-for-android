@@ -42,13 +42,18 @@ import com.microsoft.identity.common.java.flighting.IFlightConfig
 import com.microsoft.identity.common.java.flighting.IFlightsManager
 import com.microsoft.identity.common.java.flighting.IFlightsProvider
 import com.microsoft.identity.common.java.opentelemetry.AttributeName
-import com.microsoft.identity.common.java.opentelemetry.SpanExtension
+import com.microsoft.identity.common.java.opentelemetry.DefaultOTelSpanFactory
+import com.microsoft.identity.common.java.opentelemetry.IOTelSpanFactory
+import com.microsoft.identity.common.java.opentelemetry.OTelUtility
+import com.microsoft.identity.common.java.opentelemetry.SpanName
 import com.microsoft.identity.common.java.request.SdkType
 import com.microsoft.identity.common.java.result.LocalAuthenticationResult
 import com.microsoft.identity.common.java.telemetry.ClientDataInfo
 import com.microsoft.identity.common.java.util.SchemaUtil
 import com.microsoft.identity.internal.testutils.MockRecords
 import io.opentelemetry.api.trace.Span
+import io.opentelemetry.api.trace.SpanContext
+import io.opentelemetry.api.trace.StatusCode
 import io.opentelemetry.context.Context
 import lombok.SneakyThrows
 import org.json.JSONObject
@@ -69,6 +74,7 @@ class MsalBrokerResultAdapterTests {
     @After
     fun tearDown() {
         CommonFlightsManager.resetFlightsManager()
+        OTelUtility.setSpanFactory(DefaultOTelSpanFactory())
     }
 
     fun getInstance(): MsalBrokerResultAdapter {
@@ -1134,8 +1140,11 @@ class MsalBrokerResultAdapterTests {
         assertNull(resourceAccountRecord.refreshToken)
     }
 
-    private class RecordingSpan : Span by Span.getInvalid() {
+    private class RecordingSpan(val name: String) : Span by Span.getInvalid() {
         val booleanAttributes = mutableMapOf<String, Boolean>()
+        var recordedStatus: StatusCode? = null
+        var recordedException: Throwable? = null
+        var ended: Boolean = false
 
         override fun storeInContext(context: Context): Context = super.storeInContext(context)
 
@@ -1143,40 +1152,149 @@ class MsalBrokerResultAdapterTests {
             booleanAttributes[key] = value
             return this
         }
+
+        override fun setStatus(statusCode: StatusCode): Span {
+            recordedStatus = statusCode
+            return this
+        }
+
+        override fun setStatus(statusCode: StatusCode, description: String): Span {
+            recordedStatus = statusCode
+            return this
+        }
+
+        override fun recordException(exception: Throwable): Span {
+            recordedException = exception
+            return this
+        }
+
+        override fun end() {
+            ended = true
+        }
+    }
+
+    private class RecordingSpanFactory : IOTelSpanFactory {
+        val createdSpans = mutableListOf<RecordingSpan>()
+
+        override fun createSpan(name: String): Span =
+            RecordingSpan(name).also { createdSpans.add(it) }
+
+        override fun createSpan(name: String, callingPackageName: String): Span = createSpan(name)
+
+        override fun createSpanFromParent(name: String, parentSpanContext: SpanContext?): Span =
+            createSpan(name)
+
+        override fun createSpanFromParent(
+            name: String,
+            parentSpanContext: SpanContext?,
+            callingPackageName: String
+        ): Span = createSpan(name)
     }
 
     @Test
-    fun testBundleFromAccounts_RecordsFlightStatusTelemetryAttribute() {
+    fun testBundleFromAccounts_EmitsDedicatedSpanWithFlightAndOmissionAttributes() {
+        val spanFactory = RecordingSpanFactory()
+        OTelUtility.setSpanFactory(spanFactory)
         val adapter = MsalBrokerResultAdapter()
-        val record = CacheRecord.builder()
+        val recordWithRt = CacheRecord.builder()
             .account(MockRecords.getMockAccountRecord_AAD())
             .idToken(MockRecords.getMockIdTokenRecord_AAD())
             .refreshToken(MockRecords.getMockRefreshTokenRecord_AAD())
             .build()
+        val recordWithoutRt = CacheRecord.builder()
+            .account(MockRecords.getMockAccountRecord_AAD())
+            .idToken(MockRecords.getMockIdTokenRecord_AAD())
+            .build()
 
+        // 1. Flight ON with RT present (no parent span installed)
         setOmitRefreshTokenFromAccountsBundleFlight(true)
-        val enabledSpan = RecordingSpan()
-        SpanExtension.makeCurrentSpan(enabledSpan).use {
-            adapter.bundleFromAccounts(listOf(record), "18.0")
-        }
+        adapter.bundleFromAccounts(listOf(recordWithRt), "18.0")
+        val onWithRtSpan = spanFactory.createdSpans.last()
+        assertEquals(SpanName.BundleFromAccounts.name, onWithRtSpan.name)
         assertEquals(
             true,
-            enabledSpan.booleanAttributes[
+            onWithRtSpan.booleanAttributes[
                 AttributeName.omit_refresh_token_from_broker_accounts_bundle_flight_enabled.name
             ]
         )
+        assertEquals(
+            true,
+            onWithRtSpan.booleanAttributes[
+                AttributeName.refresh_token_omitted_from_broker_accounts_bundle.name
+            ]
+        )
+        assertEquals(StatusCode.OK, onWithRtSpan.recordedStatus)
+        assertTrue(onWithRtSpan.ended)
 
-        setOmitRefreshTokenFromAccountsBundleFlight(false)
-        val disabledSpan = RecordingSpan()
-        SpanExtension.makeCurrentSpan(disabledSpan).use {
-            adapter.bundleFromAccounts(listOf(record), "18.0")
-        }
+        // 2. Flight ON with no RT present
+        adapter.bundleFromAccounts(listOf(recordWithoutRt), "18.0")
+        val onWithoutRtSpan = spanFactory.createdSpans.last()
+        assertEquals(
+            true,
+            onWithoutRtSpan.booleanAttributes[
+                AttributeName.omit_refresh_token_from_broker_accounts_bundle_flight_enabled.name
+            ]
+        )
         assertEquals(
             false,
-            disabledSpan.booleanAttributes[
+            onWithoutRtSpan.booleanAttributes[
+                AttributeName.refresh_token_omitted_from_broker_accounts_bundle.name
+            ]
+        )
+        assertEquals(StatusCode.OK, onWithoutRtSpan.recordedStatus)
+        assertTrue(onWithoutRtSpan.ended)
+
+        // 3. Flight OFF with RT present
+        setOmitRefreshTokenFromAccountsBundleFlight(false)
+        adapter.bundleFromAccounts(listOf(recordWithRt), "18.0")
+        val offWithRtSpan = spanFactory.createdSpans.last()
+        assertEquals(
+            false,
+            offWithRtSpan.booleanAttributes[
                 AttributeName.omit_refresh_token_from_broker_accounts_bundle_flight_enabled.name
             ]
         )
+        assertEquals(
+            false,
+            offWithRtSpan.booleanAttributes[
+                AttributeName.refresh_token_omitted_from_broker_accounts_bundle.name
+            ]
+        )
+        assertEquals(StatusCode.OK, offWithRtSpan.recordedStatus)
+        assertTrue(offWithRtSpan.ended)
+    }
+
+    @Test
+    fun testBundleFromAccounts_RecordsErrorStatusOnSerializationFailure() {
+        val spanFactory = RecordingSpanFactory()
+        OTelUtility.setSpanFactory(spanFactory)
+        setOmitRefreshTokenFromAccountsBundleFlight(true)
+
+        val failingList = object : java.util.AbstractList<ICacheRecord>() {
+            override val size: Int = 1
+            override fun get(index: Int): ICacheRecord =
+                throw IllegalStateException("Simulated serialization failure")
+        }
+
+        val adapter = MsalBrokerResultAdapter()
+        try {
+            adapter.bundleFromAccounts(failingList, "18.0")
+            Assert.fail("Expected IllegalStateException to be rethrown")
+        } catch (expected: IllegalStateException) {
+            assertEquals("Simulated serialization failure", expected.message)
+        }
+
+        val errorSpan = spanFactory.createdSpans.single()
+        assertEquals(SpanName.BundleFromAccounts.name, errorSpan.name)
+        assertEquals(
+            true,
+            errorSpan.booleanAttributes[
+                AttributeName.omit_refresh_token_from_broker_accounts_bundle_flight_enabled.name
+            ]
+        )
+        assertEquals(StatusCode.ERROR, errorSpan.recordedStatus)
+        assertTrue(errorSpan.recordedException is IllegalStateException)
+        assertTrue(errorSpan.ended)
     }
 
 }
