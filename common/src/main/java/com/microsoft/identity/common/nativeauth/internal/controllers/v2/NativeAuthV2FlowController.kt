@@ -29,7 +29,6 @@ import com.microsoft.identity.common.java.nativeauth.commands.parameters.BaseSig
 import com.microsoft.identity.common.java.nativeauth.commands.parameters.NativeAuthV2EnrollCommandParameters
 import com.microsoft.identity.common.java.nativeauth.commands.parameters.NativeAuthV2ActivateCommandParameters
 import com.microsoft.identity.common.java.nativeauth.commands.parameters.NativeAuthV2ResendCodeCommandParameters
-import com.microsoft.identity.common.java.nativeauth.commands.parameters.NativeAuthV2SelectMFAMethodCommandParameters
 import com.microsoft.identity.common.java.nativeauth.commands.parameters.NativeAuthV2SelectAuthMethodCommandParameters
 import com.microsoft.identity.common.java.nativeauth.commands.parameters.NativeAuthV2SignInAfterResetPasswordCommandParameters
 import com.microsoft.identity.common.java.nativeauth.commands.parameters.NativeAuthV2SubmitCodeCommandParameters
@@ -48,7 +47,6 @@ import com.microsoft.identity.common.java.nativeauth.controllers.results.NativeA
 import com.microsoft.identity.common.java.nativeauth.controllers.results.NativeAuthV2ResetPasswordStartCommandResult
 import com.microsoft.identity.common.java.nativeauth.controllers.results.NativeAuthV2ResetPasswordSubmitCodeCommandResult
 import com.microsoft.identity.common.java.nativeauth.controllers.results.NativeAuthV2ResendCodeCommandResult
-import com.microsoft.identity.common.java.nativeauth.controllers.results.NativeAuthV2SelectMFAMethodCommandResult
 import com.microsoft.identity.common.java.nativeauth.controllers.results.NativeAuthV2SelectAuthMethodCommandResult
 import com.microsoft.identity.common.java.nativeauth.controllers.results.NativeAuthV2SignInAfterResetPasswordCommandResult
 import com.microsoft.identity.common.java.nativeauth.controllers.results.NativeAuthV2SignInAfterSignUpCommandResult
@@ -133,15 +131,15 @@ class NativeAuthV2FlowController : BaseNativeAuthController() {
                 is NativeAuthV2InteractionApiResult.ReadyToComplete -> completeSignIn(
                     strategy, parameters.tokenParameters.toBuilder(),
                     result.continuationState.scopesForTokenRequest(),
-                    result.continuationState.claimsRequestJsonForTokenRequest(), result.continuationState
+                    result.continuationState
                 )
-                is NativeAuthV2InteractionApiResult.MFARequired -> NativeAuthV2CommandResult.MFARequired(
+                is NativeAuthV2InteractionApiResult.ChallengeRequired -> NativeAuthV2CommandResult.AuthMethodSelectionRequired(
                     result.correlationId, result.continuationState, result.methods
                 )
                 else -> mapInteractionError(result)
             }
             NativeAuthV2FlowScenario.RESET_PASSWORD -> when (result) {
-                is NativeAuthV2InteractionApiResult.MFARequired -> NativeAuthV2CommandResult.MFARequired(
+                is NativeAuthV2InteractionApiResult.ChallengeRequired -> NativeAuthV2CommandResult.AuthMethodSelectionRequired(
                     result.correlationId, result.continuationState, result.methods
                 )
                 is NativeAuthV2InteractionApiResult.UpdateRequired -> NativeAuthV2CommandResult.NewPasswordRequired(
@@ -338,7 +336,7 @@ class NativeAuthV2FlowController : BaseNativeAuthController() {
                 )
             }
 
-            if (supportedMethods.size > 1) {
+            if (supportedMethods.size > 1 || challenge.continuationState.isMultiFactorAuthentication()) {
                 return NativeAuthV2CommandResult.AuthMethodSelectionRequired(
                     correlationId = challenge.correlationId,
                     continuationState = challenge.continuationState,
@@ -369,7 +367,9 @@ class NativeAuthV2FlowController : BaseNativeAuthController() {
     }
 
     /**
-     * Challenges the selected first-factor method in the continuation's original flow.
+     * Challenges the selected method in the continuation's original flow and authentication factor.
+     * Rejects unsupported primary SMS sign-in before issuing a challenge.
+     * Rejects verification challenges that do not match the selected method's server-declared type.
      */
     fun selectAuthMethod(
         parameters: NativeAuthV2SelectAuthMethodCommandParameters
@@ -381,24 +381,11 @@ class NativeAuthV2FlowController : BaseNativeAuthController() {
         )
 
         try {
-            val strategy = createNativeAuthV2Strategy(parameters)
-            val state = parameters.continuationState
-            return when (state.flowScenario()) {
-                NativeAuthV2FlowScenario.RESET_PASSWORD,
-                NativeAuthV2FlowScenario.SIGN_IN -> challengeMethod(
-                    oAuth2Strategy = strategy,
-                    state = state,
-                    methodId = parameters.methodId
-                )
-                else -> {
-                    Logger.warn(TAG, state.correlationId, "Unsupported flow for first-factor method selection.")
-                    INativeAuthCommandResult.APIError(
-                        error = UNEXPECTED_RESULT,
-                        errorDescription = "Authentication method selection is unavailable in this flow.",
-                        correlationId = state.correlationId
-                    )
-                }
-            }
+            return challengeMethod(
+                oAuth2Strategy = createNativeAuthV2Strategy(parameters),
+                state = parameters.continuationState,
+                methodId = parameters.methodId
+            )
         } catch (e: Exception) {
             Logger.error(TAG, parameters.getCorrelationId(), "Exception in selectAuthMethod", e)
             throw e
@@ -410,6 +397,16 @@ class NativeAuthV2FlowController : BaseNativeAuthController() {
         state: NativeAuthV2ContinuationState,
         methodId: String
     ): NativeAuthV2SelectAuthMethodCommandResult {
+        if (!state.isMultiFactorAuthentication() &&
+            state.flowScenario() == NativeAuthV2FlowScenario.SIGN_IN &&
+            state.matchesAuthenticationMethod(methodId, METHOD_TYPE_SMS)) {
+            Logger.warn(TAG, state.correlationId, "SMS is not supported as a primary sign-in method.")
+            return NativeAuthV2CommandResult.NotImplemented(
+                correlationId = state.correlationId,
+                error = UNSUPPORTED_CHALLENGE_METHOD,
+                errorDescription = "SMS is not supported as a primary sign-in method."
+            )
+        }
         val challengeResult = oAuth2Strategy.performMethodChallenge(
             state = state,
             methodId = methodId
@@ -419,11 +416,30 @@ class NativeAuthV2FlowController : BaseNativeAuthController() {
                 oAuth2Strategy.performRiskVerification(challengeResult.continuationState)
             else -> challengeResult
         }
+        val challengeChannel = when (verificationResult) {
+            is NativeAuthV2InteractionApiResult.CodeRequired -> verificationResult.challengeChannel
+            is NativeAuthV2InteractionApiResult.PasswordRequired -> METHOD_TYPE_PASSWORD
+            else -> null
+        }
+        if (challengeChannel != null && !state.matchesAuthenticationMethod(methodId, challengeChannel)) {
+            Logger.warn(TAG, state.correlationId, "Challenge response does not match the selected authentication method.")
+            return INativeAuthCommandResult.APIError(
+                error = ApiErrorResult.INVALID_STATE,
+                errorDescription = "The challenge response does not match the selected authentication method.",
+                correlationId = state.correlationId
+            )
+        }
 
         return when (verificationResult) {
             is NativeAuthV2InteractionApiResult.RegistrationRequired -> registrationRequired(verificationResult)
             is NativeAuthV2InteractionApiResult.CodeRequired ->
-                if (state.flowScenario() == NativeAuthV2FlowScenario.SIGN_IN) {
+                if (state.isMultiFactorAuthentication()) {
+                    NativeAuthV2CommandResult.MFAVerificationRequired(
+                        verificationResult.correlationId, verificationResult.continuationState,
+                        verificationResult.codeLength, verificationResult.challengeTargetLabel,
+                        verificationResult.challengeChannel
+                    )
+                } else if (state.flowScenario() == NativeAuthV2FlowScenario.SIGN_IN) {
                     if (verificationResult.challengeChannel.equals(METHOD_TYPE_EMAIL, ignoreCase = true)) {
                         NativeAuthV2CommandResult.ExistingAccountCodeRequired(
                             verificationResult.correlationId, verificationResult.continuationState,
@@ -546,10 +562,9 @@ class NativeAuthV2FlowController : BaseNativeAuthController() {
                     oAuth2Strategy = oAuth2Strategy,
                     parametersBuilder = parameters.toBuilder(),
                     scopes = verifyResult.continuationState.scopesForTokenRequest(),
-                    claimsRequestJson = verifyResult.continuationState.claimsRequestJsonForTokenRequest(),
                     state = verifyResult.continuationState
                 )
-                is NativeAuthV2InteractionApiResult.MFARequired -> NativeAuthV2CommandResult.MFARequired(
+                is NativeAuthV2InteractionApiResult.ChallengeRequired -> NativeAuthV2CommandResult.AuthMethodSelectionRequired(
                     correlationId = verifyResult.correlationId,
                     continuationState = verifyResult.continuationState,
                     authMethods = verifyResult.methods
@@ -732,7 +747,7 @@ class NativeAuthV2FlowController : BaseNativeAuthController() {
 
             return when (updateResult) {
                 is NativeAuthV2InteractionApiResult.RegistrationRequired -> registrationRequired(updateResult)
-                is NativeAuthV2InteractionApiResult.MFARequired -> NativeAuthV2CommandResult.MFARequired(
+                is NativeAuthV2InteractionApiResult.ChallengeRequired -> NativeAuthV2CommandResult.AuthMethodSelectionRequired(
                     updateResult.correlationId, updateResult.continuationState, updateResult.methods
                 )
                 is NativeAuthV2InteractionApiResult.PollInProgress -> pollUntilComplete(
@@ -803,7 +818,7 @@ class NativeAuthV2FlowController : BaseNativeAuthController() {
 
             when (pollResult) {
                 is NativeAuthV2InteractionApiResult.RegistrationRequired -> return registrationRequired(pollResult)
-                is NativeAuthV2InteractionApiResult.MFARequired -> return NativeAuthV2CommandResult.MFARequired(
+                is NativeAuthV2InteractionApiResult.ChallengeRequired -> return NativeAuthV2CommandResult.AuthMethodSelectionRequired(
                     pollResult.correlationId, pollResult.continuationState, pollResult.methods
                 )
                 is NativeAuthV2InteractionApiResult.ReadyToComplete -> return NativeAuthV2CommandResult.SignInAfterResetPasswordRequired(
@@ -977,7 +992,7 @@ class NativeAuthV2FlowController : BaseNativeAuthController() {
                     correlationId = firstFactorChallenge.correlationId
                 )
             }
-            if (methods.size > 1) {
+            if (methods.size > 1 || firstFactorChallenge.continuationState.isMultiFactorAuthentication()) {
                 return NativeAuthV2CommandResult.AuthMethodSelectionRequired(
                     firstFactorChallenge.correlationId, firstFactorChallenge.continuationState, methods
                 )
@@ -1056,10 +1071,9 @@ class NativeAuthV2FlowController : BaseNativeAuthController() {
                     oAuth2Strategy = oAuth2Strategy,
                     parametersBuilder = parameters.toBuilder(),
                     scopes = verifyResult.continuationState.scopesForTokenRequest(),
-                    claimsRequestJson = verifyResult.continuationState.claimsRequestJsonForTokenRequest(),
                     state = verifyResult.continuationState
                 )
-                is NativeAuthV2InteractionApiResult.MFARequired -> NativeAuthV2CommandResult.MFARequired(
+                is NativeAuthV2InteractionApiResult.ChallengeRequired -> NativeAuthV2CommandResult.AuthMethodSelectionRequired(
                     correlationId = verifyResult.correlationId,
                     continuationState = verifyResult.continuationState,
                     authMethods = verifyResult.methods
@@ -1088,58 +1102,6 @@ class NativeAuthV2FlowController : BaseNativeAuthController() {
             throw e
         } finally {
             StringUtil.overwriteWithNull(parameters.password)
-        }
-    }
-
-    // -----------------------------------------------------------------------------------------
-    // selectMFAMethod
-    // -----------------------------------------------------------------------------------------
-
-    /**
-     * Challenges the multi-factor method the app selected, following the href the server attached
-     * to that method. No challenge is ever sent without an explicit selection.
-     */
-    fun selectMFAMethod(parameters: NativeAuthV2SelectMFAMethodCommandParameters): NativeAuthV2SelectMFAMethodCommandResult {
-        LogSession.logMethodCall(
-            tag = TAG,
-            correlationId = parameters.getCorrelationId(),
-            methodName = "$TAG.selectMFAMethod"
-        )
-
-        try {
-            val oAuth2Strategy = createNativeAuthV2Strategy(parameters)
-
-            val challengeResult = oAuth2Strategy.performMethodChallenge(
-                state = parameters.continuationState,
-                methodId = parameters.methodId
-            )
-            val verificationResult = when (challengeResult) {
-                is NativeAuthV2InteractionApiResult.RiskVerificationRequired ->
-                    oAuth2Strategy.performRiskVerification(challengeResult.continuationState)
-                else -> challengeResult
-            }
-
-            return when (verificationResult) {
-                is NativeAuthV2InteractionApiResult.RegistrationRequired -> registrationRequired(verificationResult)
-                is NativeAuthV2InteractionApiResult.CodeRequired -> NativeAuthV2CommandResult.MFAVerificationRequired(
-                    correlationId = verificationResult.correlationId,
-                    continuationState = verificationResult.continuationState,
-                    codeLength = verificationResult.codeLength,
-                    challengeTargetLabel = verificationResult.challengeTargetLabel,
-                    challengeChannel = verificationResult.challengeChannel
-                )
-                is NativeAuthV2InteractionApiResult.Redirect -> INativeAuthCommandResult.Redirect(
-                    correlationId = verificationResult.correlationId,
-                    traceId = verificationResult.traceId,
-                    timestamp = verificationResult.timestamp,
-                    errorCodes = verificationResult.errorCodes,
-                    redirectReason = verificationResult.redirectReason
-                )
-                else -> mapInteractionError(verificationResult)
-            }
-        } catch (e: Exception) {
-            Logger.error(TAG, parameters.getCorrelationId(), "Exception in selectMFAMethod", e)
-            throw e
         }
     }
 
@@ -1189,7 +1151,6 @@ class NativeAuthV2FlowController : BaseNativeAuthController() {
                         oAuth2Strategy = oAuth2Strategy,
                         parametersBuilder = parameters.toBuilder(),
                         scopes = verifyResult.continuationState.scopesForTokenRequest(),
-                        claimsRequestJson = verifyResult.continuationState.claimsRequestJsonForTokenRequest(),
                         state = verifyResult.continuationState
                     )
                 is NativeAuthV2InteractionApiResult.InvalidCode -> NativeAuthV2CommandResult.IncorrectCode(
@@ -1243,14 +1204,11 @@ class NativeAuthV2FlowController : BaseNativeAuthController() {
             methodName = "$TAG.completeFlow"
         )
 
-        val scopes = addV2DefaultScopes(parameters.scopes ?: state.scopesForTokenRequest())
-        val claimsRequestJson = parameters.claimsRequestJson?.takeUnless { it.isBlank() }
-            ?: state.claimsRequestJsonForTokenRequest()?.takeUnless { it.isBlank() }
+        val scopes = addV2DefaultScopes(state.scopesForTokenRequest())
         return exchangeCodeAndSaveTokens(
             oAuth2Strategy = oAuth2Strategy,
-            tokenCommandParameters = parameters.toBuilder()
+            cacheCommandParameters = parameters.toBuilder()
                 .scopes(scopes)
-                .claimsRequestJson(claimsRequestJson)
                 .build(),
             state = state
         )
@@ -1258,21 +1216,19 @@ class NativeAuthV2FlowController : BaseNativeAuthController() {
 
     /**
      * Completes the V2 sign-in flow once the server has signalled that every required factor is
-     * satisfied. Shares [exchangeCodeAndSaveTokens] with SSPR, so scopes, claims, correlation ID,
+     * satisfied. Shares [exchangeCodeAndSaveTokens] with SSPR, so cache scopes, correlation ID,
      * token exchange, and cache persistence behave identically across both flows.
      */
     private fun completeSignIn(
         oAuth2Strategy: NativeAuthV2OAuth2Strategy,
         parametersBuilder: BaseSignInTokenCommandParameters.BaseSignInTokenCommandParametersBuilder<*, *>,
         scopes: List<String>?,
-        claimsRequestJson: String?,
         state: NativeAuthV2ContinuationState
     ): NativeAuthV2FlowCompletionCommandResult {
         return exchangeCodeAndSaveTokens(
             oAuth2Strategy = oAuth2Strategy,
-            tokenCommandParameters = parametersBuilder
+            cacheCommandParameters = parametersBuilder
                 .scopes(addV2DefaultScopes(scopes))
-                .claimsRequestJson(claimsRequestJson?.takeUnless { it.isBlank() })
                 .build(),
             state = state
         )
@@ -1280,12 +1236,13 @@ class NativeAuthV2FlowController : BaseNativeAuthController() {
 
     /**
      * Shared terminal path: continues the authorize-challenge interaction, exchanges the resulting
-     * authorization code for tokens using [tokenCommandParameters]' merged scopes and claims, and
-     * saves the account and tokens to the cache.
+     * authorization code for tokens without scopes or claims, and saves the account and tokens
+     * using [cacheCommandParameters] for local cache metadata only. Completion after sign-up or
+     * password reset always uses the scopes retained by the initial authorize-challenge request.
      */
     private fun exchangeCodeAndSaveTokens(
         oAuth2Strategy: NativeAuthV2OAuth2Strategy,
-        tokenCommandParameters: BaseSignInTokenCommandParameters,
+        cacheCommandParameters: BaseSignInTokenCommandParameters,
         state: NativeAuthV2ContinuationState
     ): NativeAuthV2FlowCompletionCommandResult {
         LogSession.logMethodCall(
@@ -1325,9 +1282,7 @@ class NativeAuthV2FlowController : BaseNativeAuthController() {
 
         val tokenResult = oAuth2Strategy.performTokenRequest(
             code = code,
-            scopes = tokenCommandParameters.scopes ?: emptyList(),
-            correlationId = state.correlationId,
-            claimsRequestJson = tokenCommandParameters.claimsRequestJson
+            correlationId = state.correlationId
         )
 
         val successTokenResult = when (tokenResult) {
@@ -1356,7 +1311,7 @@ class NativeAuthV2FlowController : BaseNativeAuthController() {
 
         val complete = saveAndReturnTokens(
             oAuth2Strategy = oAuth2Strategy,
-            parametersWithScopes = tokenCommandParameters,
+            parametersWithScopes = cacheCommandParameters,
             tokenApiResult = successTokenResult
         )
 
@@ -1809,7 +1764,7 @@ class NativeAuthV2FlowController : BaseNativeAuthController() {
 
     /**
      * Completes the V2 sign-up flow. Shares [exchangeCodeAndSaveTokens] with SSPR and sign-in, so
-     * scopes, claims, correlation ID, token exchange, and cache persistence behave identically
+     * cache scopes, correlation ID, token exchange, and cache persistence behave identically
      * across all flows.
      */
     private fun completeFlowSignUp(
@@ -1823,15 +1778,11 @@ class NativeAuthV2FlowController : BaseNativeAuthController() {
             methodName = "$TAG.completeFlowSignUp"
         )
 
-        val requestedScopes = parameters.scopes ?: state.scopesForTokenRequest()
-        val scopes = addV2DefaultScopes(requestedScopes)
-        val claimsRequestJson = parameters.claimsRequestJson?.takeUnless { it.isBlank() }
-            ?: state.claimsRequestJsonForTokenRequest()?.takeUnless { it.isBlank() }
+        val scopes = addV2DefaultScopes(state.scopesForTokenRequest())
         return exchangeCodeAndSaveTokens(
             oAuth2Strategy = oAuth2Strategy,
-            tokenCommandParameters = parameters.toBuilder()
+            cacheCommandParameters = parameters.toBuilder()
                 .scopes(scopes)
-                .claimsRequestJson(claimsRequestJson)
                 .build(),
             state = state
         )
