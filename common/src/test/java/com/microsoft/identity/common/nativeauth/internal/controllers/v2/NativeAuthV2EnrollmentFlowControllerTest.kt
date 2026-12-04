@@ -206,8 +206,6 @@ class NativeAuthV2EnrollmentFlowControllerTest {
                 .continuationState(prior).attributes(emptyMap())).build()),
             controller.submitNewPassword(configured(NativeAuthV2SubmitNewPasswordCommandParameters.builder()
                 .continuationState(prior).newPassword("password".toCharArray())).build()),
-            controller.selectMFAMethod(configured(NativeAuthV2SelectMFAMethodCommandParameters.builder()
-                .continuationState(prior).methodId("email")).build()),
             controller.selectAuthMethod(configured(NativeAuthV2SelectAuthMethodCommandParameters.builder()
                 .continuationState(prior).methodId("email")).build()),
             controller.submitMFAChallenge(configured(NativeAuthV2SubmitMFAChallengeCommandParameters.builder()
@@ -228,7 +226,7 @@ class NativeAuthV2EnrollmentFlowControllerTest {
     }
 
     @Test
-    fun activationCompletesSignInUsingRetainedScopesAndClaims() {
+    fun activationExchangesOnlyAuthorizationCodeDespiteRetainedScopesAndClaims() {
         val claims = """{"id_token":{"auth_time":null}}"""
         val prior = NativeAuthV2ContinuationStateTestFactory.create(
             "cid", scenario = NativeAuthV2FlowScenario.SIGN_IN, claimsRequestJson = claims)
@@ -236,14 +234,13 @@ class NativeAuthV2EnrollmentFlowControllerTest {
             NativeAuthV2InteractionApiResult.ReadyToComplete("cid", prior)
         every { strategy.performAuthorizeChallengeContinue(prior) } returns
             AuthorizeChallengeApiResult.AuthorizationCode("cid", "authorization-code")
-        every { strategy.performTokenRequest(any(), any(), any(), any()) } returns
+        every { strategy.performTokenRequest(any(), any()) } returns
             com.microsoft.identity.common.java.nativeauth.providers.responses.signin.SignInTokenApiResult.Redirect(
                 "cid", "stop-before-cache")
         val result = controller.activate(NativeAuthV2ActivateCommandParameters(builder(prior), prior, "otp"))
         assertTrue(result is INativeAuthCommandResult.Redirect)
         verify(exactly = 1) {
-            strategy.performTokenRequest("authorization-code", match { "scope" in it && "openid" in it },
-                "cid", claims)
+            strategy.performTokenRequest("authorization-code", "cid")
         }
     }
 
@@ -269,21 +266,23 @@ class NativeAuthV2EnrollmentFlowControllerTest {
 
     @Test
     fun resetPasswordPollingCanRequireMfaBeforeExplicitSignIn() {
-        val updated = NativeAuthV2ContinuationStateTestFactory.afterPasswordUpdate(
-            state(NativeAuthV2FlowScenario.RESET_PASSWORD))
+        val updated = NativeAuthV2ContinuationStateTestFactory.challenge(
+            NativeAuthV2ContinuationStateTestFactory.afterPasswordUpdate(
+                state(NativeAuthV2FlowScenario.RESET_PASSWORD)),
+            listOf(NativeAuthV2AuthMethod("sms-id", "sms", "***00")), "multiFactor")
         val methods = listOf(NativeAuthV2AuthMethod("sms-id", "sms", "***00"))
-        val mfa = NativeAuthV2InteractionApiResult.MFARequired("cid", updated, methods)
+        val mfa = NativeAuthV2InteractionApiResult.ChallengeRequired("cid", updated, null, methods)
         every { strategy.performUpdatePassword(any(), any()) } returns
             NativeAuthV2InteractionApiResult.PollInProgress("cid", updated, 0)
         every { strategy.performPoll(updated) } returns mfa
         val result = controller.submitNewPassword(configured(
             NativeAuthV2SubmitNewPasswordCommandParameters.builder()
                 .continuationState(updated).newPassword("password".toCharArray())).build())
-        assertEquals(NativeAuthV2CommandResult.MFARequired("cid", updated, methods), result)
+        assertEquals(NativeAuthV2CommandResult.AuthMethodSelectionRequired("cid", updated, methods), result)
         every { strategy.performMethodChallenge(updated, "sms-id") } returns
             NativeAuthV2InteractionApiResult.CodeRequired("cid", updated, "***00", "sms", 6)
-        assertTrue(controller.selectMFAMethod(configured(
-            NativeAuthV2SelectMFAMethodCommandParameters.builder()
+        assertTrue(controller.selectAuthMethod(configured(
+            NativeAuthV2SelectAuthMethodCommandParameters.builder()
                 .continuationState(updated).methodId("sms-id")).build())
             is NativeAuthV2CommandResult.MFAVerificationRequired)
         every { strategy.performVerify(updated, "123456") } returns
@@ -300,10 +299,10 @@ class NativeAuthV2EnrollmentFlowControllerTest {
         val updated = NativeAuthV2ContinuationStateTestFactory.afterPasswordUpdate(
             state(NativeAuthV2FlowScenario.RESET_PASSWORD))
         val methods = listOf(NativeAuthV2AuthMethod("sms-id", "sms", "***00"))
-        val mfa = NativeAuthV2InteractionApiResult.MFARequired("cid", updated, methods)
+        val mfa = NativeAuthV2InteractionApiResult.ChallengeRequired("cid", updated, null, methods)
         every { strategy.performUpdatePassword(any(), any()) } returns mfa
         every { strategy.performActivate(updated, "123456") } returns mfa
-        val expected = NativeAuthV2CommandResult.MFARequired("cid", updated, methods)
+        val expected = NativeAuthV2CommandResult.AuthMethodSelectionRequired("cid", updated, methods)
         assertEquals(expected, controller.submitNewPassword(configured(
             NativeAuthV2SubmitNewPasswordCommandParameters.builder()
                 .continuationState(updated).newPassword("password".toCharArray())).build()))
