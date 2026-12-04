@@ -1,4 +1,4 @@
-# Description: Compare code coverage between a PR branch and the base (dev) branch and
+# Description: Compare code coverage between a PR branch and its baseline and
 # FAIL the PR check when coverage drops. Also surfaces a per-class breakdown of where
 # coverage regressed (published as an artifact and shown in the build summary) so the
 # PR author knows exactly which classes need tests.
@@ -9,6 +9,11 @@ parameters:
 - name: devBranchReportArtifact
   default: jacocoReportDev
 - name: commonRepoAlias
+# Common's baseline test job is best-effort, but a failed PR baseline selection
+# must not silently turn into a successful "missing report" skip.
+- name: verifyCommonPrBaseline
+  type: boolean
+  default: false
 # LINE (default) or BRANCH.
 - name: metric
   type: string
@@ -51,10 +56,12 @@ stages:
     - ${{ stage }}
   jobs:
     - job: compare
-      displayName: PR VS. Dev
+      displayName: PR vs. baseline
       # Skip the whole comparison when the PR carries the skip label.
       condition: and( succeeded(), not( contains( variables['prLabels'], '${{ parameters.skipLabel }}' ) ) )
       variables:
+        ${{ if and(parameters.verifyCommonPrBaseline, eq(variables['Build.Reason'], 'PullRequest')) }}:
+          baselineVerified: $[ stageDependencies.build_and_test.build_test_dev.outputs['baselineCheckout.verified'] ]
         prLabels: $[ stageDependencies.coverage_get_label.getLabelsJob.outputs['fetchPrCILabel.prLabels'] ]
         # Report-only mode passes --no-fail-on-drop so the diff is surfaced without gating.
         ${{ if parameters.failOnDrop }}:
@@ -62,6 +69,15 @@ stages:
         ${{ else }}:
           noFailFlag: '--no-fail-on-drop'
       steps:
+        - ${{ if and(parameters.verifyCommonPrBaseline, eq(variables['Build.Reason'], 'PullRequest')) }}:
+          - bash: |
+              if [ "$BASELINE_VERIFIED" != true ]; then
+                echo "##vso[task.logissue type=error]The PR coverage baseline checkout was not verified."
+                exit 1
+              fi
+            displayName: Require verified PR baseline checkout
+            env:
+              BASELINE_VERIFIED: $(baselineVerified)
         - checkout: ${{ parameters.commonRepoAlias }}
           clean: true
           submodules: recursive
@@ -70,7 +86,7 @@ stages:
           artifact: ${{ parameters.prBranchReportArtifact }} # Adjust artifact name as needed
         - download: current
           artifact: ${{ parameters.devBranchReportArtifact }} # Adjust artifact name as needed
-          # The base (dev) coverage job is best-effort (continueOnError). If it didn't
+          # The baseline coverage build is best-effort (continueOnError). If it didn't
           # publish a report, don't hard-fail here: compare_coverage.py treats a missing
           # baseline as "nothing to compare" and skips gating instead of blocking the PR.
           continueOnError: true

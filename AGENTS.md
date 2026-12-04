@@ -138,6 +138,14 @@ Shared-contract, authentication-flow, or dependency changes can require consumer
 builds/tests and cross-app UI E2E checks. Use
 [consumer validation](azure-pipelines/pull-request-validation/build-consumers.yml),
 which builds/tests MSAL and Broker against the selected Common change.
+For PRs targeting `dev`, the consumers stay at their `dev` resource commits.
+For `release/X.Y.Z` or `working/release/X.Y.Z`, validation requires exactly
+one versioned branch in the same family per consumer whose module declares
+`commonVersion` as `X.Y.Z` (optionally `-RCn`). If no branch matches or several
+do, check the release metadata rather than retrying against `dev`. The local
+assemble jobs check that their compile classpaths use the tested Common
+checkout, not a published artifact. Both coverage baselines use the first
+parent of the tested PR merge; manual coverage builds still compare to `dev`.
 For UI/lab setup and available automation flavors, consult the
 [Android Auth testing guide](https://github.com/AzureAD/android-complete/blob/master/docs/Automation/how_to_run_tests.md)
 and [test-layer overview](https://github.com/AzureAD/android-complete/blob/master/docs/Automation/testing_overview.md).

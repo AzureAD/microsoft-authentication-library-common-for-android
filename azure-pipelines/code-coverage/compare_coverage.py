@@ -190,7 +190,7 @@ def main():
         return 2
     if not base_paths:
         # No baseline (e.g. new module / first run): don't block the PR.
-        reason = ("No base (dev) coverage report was found, so there is nothing to "
+        reason = ("No baseline coverage report was found, so there is nothing to "
                   "compare against; skipping the coverage gate (not gating).")
         sys.stderr.write("WARNING: no base coverage files matched: "
                          f"{', '.join(args.base)}; skipping comparison (not gating).\n")
@@ -210,7 +210,7 @@ def main():
         _write_status(args, metric, "ERROR", reason, failed=True)
         return 2
     if not base:
-        reason = ("Base (dev) coverage report(s) matched but none could be parsed "
+        reason = ("Baseline coverage report(s) matched but none could be parsed "
                   f"(empty/invalid JaCoCo XML or no '{metric}' counters); skipping the "
                   "coverage gate (not gating).")
         sys.stderr.write("WARNING: " + reason + "\n")
