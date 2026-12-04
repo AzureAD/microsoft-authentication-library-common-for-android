@@ -220,10 +220,11 @@ internal class Command(
                 "A repository owner must verify review protection and publishing App non-bypass before publication")
             ensure(policy.host == "github.com" && environment["GITHUB_SERVER_URL"] == "https://github.com",
                 "Publication requires the verified GitHub.com Actions adapter")
-            val baseDispatch = environment["GITHUB_EVENT_NAME"] == "workflow_dispatch" &&
+            val baseRun = (environment["GITHUB_EVENT_NAME"] == "workflow_dispatch" ||
+                environment["GITHUB_EVENT_NAME"] == "schedule") &&
                 environment["GITHUB_REF"] == "refs/heads/${policy.base}"
-            ensure(environment["GITHUB_ACTIONS"] == "true" && (baseDispatch || publicationTest),
-                "Publication requires a base-branch dispatch or an explicitly approved PR publication test")
+            ensure(environment["GITHUB_ACTIONS"] == "true" && (baseRun || publicationTest),
+                "Publication requires a base-branch dispatch/schedule or an explicitly approved PR publication test")
             val appId = positiveId(environment["REVIEW_LEARNING_PUBLISH_APP_ID"], "publishing GitHub App ID")
             val botId = positiveId(environment["REVIEW_LEARNING_PUBLISH_BOT_ID"], "publishing bot ID")
             ensure(appId > 0 && botId in policy.automationIds,

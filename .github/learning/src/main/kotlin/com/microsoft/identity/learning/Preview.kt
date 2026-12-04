@@ -44,7 +44,8 @@ internal fun authorizePreview(
     ensure(event.child("repository").text("full_name") == policy.repository, "Preview event repository mismatch")
     val sender = event.child("sender")
     val actor = Actor(sender.number("id"), sender.text("type"))
-    ensure(policy.human(actor) && actor.id in policy.ownerIds, "Only an approved human owner can request live preview")
+    ensure(actor.type == "User" && actor.id > 0 && actor.id !in policy.automationIds,
+        "Only a non-automated human actor can request live preview")
     val pull = event.child("pull_request")
     ensure(pull.number("number") > 0 && pull.text("state") == "open", "Live PR runs require an open PR")
     val head = pull.child("head")

@@ -34,8 +34,8 @@ internal class PreviewTest {
     private val environment = mapOf(
         "REVIEW_LEARNING_ENABLED" to "true",
         "REVIEW_LEARNING_POLICY" to Json.encode(mapOf("version" to 1, "host" to policy.host,
-            "repository" to policy.repository, "base" to policy.base, "humanIds" to policy.humanIds,
-            "ownerIds" to policy.ownerIds, "automationIds" to policy.automationIds, "guidancePaths" to policy.guidancePaths)),
+            "repository" to policy.repository, "base" to policy.base,
+            "automationIds" to policy.automationIds, "guidancePaths" to policy.guidancePaths)),
         "REVIEW_LEARNING_PREVIEW_SHA" to approvedSha,
         "REVIEW_LEARNING_MODEL" to "approved-fixture",
         "REVIEW_LEARNING_MAX_AI_CREDITS" to "2",
@@ -73,12 +73,12 @@ internal class PreviewTest {
             "base" to mapOf("ref" to base, "repo" to mapOf("full_name" to baseRepository)))
     ))
 
-    @Test fun onlyAnExplicitOwnerLabelOnTheApprovedSameRepositoryRevisionIsAdmitted() {
+    @Test fun onlyAnExplicitHumanLabelOnTheApprovedSameRepositoryRevisionIsAdmitted() {
         assertFalse(authorizePreview(policy, approvedSha, event()))
         val rejected = listOf(
             event(action = "opened"), event(action = "synchronize"), event(action = "reopened"),
-            event(label = "unrelated-label"), event(actor = Actor(1, "User")),
-            event(actor = Actor(777, "User")), event(actor = Actor(99, "User")),
+            event(label = "unrelated-label"), event(actor = Actor(0, "User")),
+            event(actor = Actor(99, "User")),
             event(actor = Actor(2, "Bot")), event(repository = "other/repo"),
             event(headRepository = "fork/repo"), event(baseRepository = "other/repo"),
             event(base = "master"), event(head = "c".repeat(40)), event(state = "closed")
@@ -106,7 +106,7 @@ internal class PreviewTest {
         var clients = 0
         val inputs = listOf(
             event(action = "synchronize") to emptyMap(),
-            event(actor = Actor(1, "User")) to emptyMap(),
+            event(actor = Actor(99, "User")) to emptyMap(),
             event(headRepository = "fork/repo") to emptyMap(),
             event() to mapOf("REVIEW_LEARNING_PREVIEW_SHA" to "c".repeat(40)),
             event() to mapOf("REVIEW_LEARNING_PREVIEW_SHA" to ""),
@@ -215,8 +215,8 @@ internal class PreviewTest {
         val valid = event(label = PUBLISH_TEST_LABEL)
         val inputs = listOf(
             event(label = PUBLISH_TEST_LABEL, action = "synchronize") to emptyMap(),
-            event(label = PUBLISH_TEST_LABEL, actor = Actor(1, "User")) to emptyMap(),
-            event(label = PUBLISH_TEST_LABEL, actor = Actor(777, "User")) to emptyMap(),
+            event(label = PUBLISH_TEST_LABEL, actor = Actor(0, "User")) to emptyMap(),
+            event(label = PUBLISH_TEST_LABEL, actor = Actor(99, "User")) to emptyMap(),
             event(label = PUBLISH_TEST_LABEL, actor = Actor(2, "Bot")) to emptyMap(),
             event(label = PUBLISH_TEST_LABEL, actor = Actor(testPublisherBotId, "Bot")) to emptyMap(),
             event(label = PUBLISH_TEST_LABEL, headRepository = "fork/repo") to emptyMap(),
@@ -277,15 +277,20 @@ internal class PreviewTest {
         val publishing = workflow.substringAfter("\n  publish:\n")
         val verification = workflow.substringAfter("\n  verify:\n").substringBefore("\n  prepare:\n")
         assertFalse(workflow.contains("pull_request_target"))
+        assertFalse(workflow.contains("ownerIds"))
+        assertFalse(workflow.contains("humanIds"))
+        assertTrue(workflow.contains("schedule:\n    - cron: '0 16 * * 1,4'"))
+        assertTrue(workflow.contains("group: review-learning-\${{ github.repository }}-\${{ github.event_name == 'pull_request' && 'pull_request' || 'base' }}"))
+        assertTrue(verification.substringBefore("    runs-on:").contains("github.event_name != 'schedule' || vars.REVIEW_LEARNING_ENABLED == 'true'"))
         for (gate in listOf(
             "github.event.action == 'labeled'", "github.event.label.name == '$PREVIEW_LABEL'",
             "github.event.pull_request.head.repo.full_name == github.repository",
             "github.event.pull_request.base.repo.full_name == github.repository",
             "github.event.pull_request.base.ref == 'dev'", "github.event.sender.type == 'User'",
             "github.event.pull_request.head.sha == vars.REVIEW_LEARNING_PREVIEW_SHA",
-            "contains(fromJSON(vars.REVIEW_LEARNING_POLICY).ownerIds, github.event.sender.id)",
             "!contains(fromJSON(vars.REVIEW_LEARNING_POLICY).automationIds, github.event.sender.id)"
         )) assertTrue("Missing preview admission gate: $gate", preparation.substringBefore("    runs-on:").contains(gate))
+        assertTrue(preparation.substringBefore("    runs-on:").contains("github.event_name == 'schedule'"))
         assertTrue(preparation.contains("ref: \${{ github.event_name == 'pull_request' && github.event.pull_request.head.sha || github.sha }}"))
         assertFalse(preparation.contains("secrets."))
         assertFalse(preparation.contains("REVIEW_LEARNING_PUBLISH_APP_PRIVATE_KEY"))
@@ -298,7 +303,6 @@ internal class PreviewTest {
             "github.event.pull_request.base.ref == 'dev'", "github.event.pull_request.state == 'open'",
             "github.event.sender.type == 'User'", "vars.REVIEW_LEARNING_PUBLISH_TEST_SHA != ''",
             "github.event.pull_request.head.sha == vars.REVIEW_LEARNING_PUBLISH_TEST_SHA",
-            "contains(fromJSON(vars.REVIEW_LEARNING_POLICY).ownerIds, github.event.sender.id)",
             "!contains(fromJSON(vars.REVIEW_LEARNING_POLICY).automationIds, github.event.sender.id)",
             "vars.REVIEW_LEARNING_PUBLISH_APP_ID != ''",
             "vars.REVIEW_LEARNING_PUBLISH_BOT_ID != ''",
@@ -308,7 +312,8 @@ internal class PreviewTest {
             assertTrue("Missing preparation test gate: $gate", preparation.substringBefore("    runs-on:").contains(gate))
             assertTrue("Missing publication test gate: $gate", publishing.substringBefore("    runs-on:").contains(gate))
         }
-        for (gate in listOf("github.event_name == 'workflow_dispatch'", "github.ref == 'refs/heads/dev'",
+        for (gate in listOf("github.event_name == 'workflow_dispatch'", "github.event_name == 'schedule'",
+            "github.ref == 'refs/heads/dev'",
             "inputs.mode == 'propose'", "vars.REVIEW_LEARNING_PUBLISH_APPROVED == 'true'",
             "vars.REVIEW_LEARNING_PROTECTION_VERIFIED == 'true'",
             "vars.REVIEW_LEARNING_PUBLISH_APP_ID != ''",

@@ -105,8 +105,10 @@ internal class Validator(private val repository: Repository) {
             val supporting = rule.evidenceIds.map { id ->
                 packet.evidence.singleOrNull { it.id == id } ?: throw LearningFailure("Unverifiable evidence citation")
             }
-            ensure(hasIndependentWitnesses(supporting) || supporting.any { it.severe && it.citation.actorId in policy.ownerIds },
-                "Rules need independent PR/code support or owner-approved severe capture")
+            ensure(hasIndependentWitnesses(supporting) || supporting.any {
+                it.severe && it.citation.actorId > 0 && it.citation.actorId !in policy.automationIds &&
+                    it.citation.authorAssociation in TRUSTED_AUTHOR_ASSOCIATIONS
+            }, "Rules need independent PR/code support or member-approved severe capture")
             Safety.verify(rule.statement, policy)
             for (edit in rule.edits) {
                 ensure(edit.path in policy.guidancePaths && safePath(edit.path), "Edit outside approved guidance paths")

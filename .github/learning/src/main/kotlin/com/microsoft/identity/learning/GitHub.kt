@@ -190,7 +190,8 @@ internal class GitHub(
             automated = value.get("performed_via_github_app")?.let { !it.isJsonNull } ?: false,
             reviewState = if (kind == "review") optionalText(value, "state") else null,
             reviewCommit = if (kind == "review") optionalText(value, "commit_id") else null,
-            reviewedAt = if (kind == "review") optionalText(value, "submitted_at") else null)
+            reviewedAt = if (kind == "review") optionalText(value, "submitted_at") else null,
+            authorAssociation = optionalText(value, "author_association"))
     }
 
     override suspend fun comments(number: Long): List<Comment> {

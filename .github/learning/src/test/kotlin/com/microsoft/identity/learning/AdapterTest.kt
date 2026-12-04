@@ -236,10 +236,11 @@ internal class AdapterTest {
 
     @Test fun policyAndCheckpointCodecsRejectConflictsOverflowAndInvalidMetadata() {
         val value = mapOf("version" to 1, "host" to policy.host, "repository" to policy.repository, "base" to "dev",
-            "humanIds" to policy.humanIds, "ownerIds" to policy.ownerIds, "automationIds" to policy.automationIds,
-            "guidancePaths" to policy.guidancePaths)
+            "automationIds" to policy.automationIds, "guidancePaths" to policy.guidancePaths)
         assertEquals(policy, Policy.parse(Json.encode(value)))
-        fails { Policy.parse(Json.encode(value + ("automationIds" to listOf(1)))) }
+        fails { Policy.parse(Json.encode(value + ("automationIds" to listOf(0)))) }
+        fails { Policy.parse(Json.encode(value + ("humanIds" to listOf(1)))) }
+        fails { Policy.parse(Json.encode(value + ("ownerIds" to listOf(1)))) }
         fails { Policy.parse(Json.encode(value + ("lookbackDays" to 4_294_967_326L))) }
         fails { Policy.parse(Json.encode(value + ("host" to "untrusted.example"))) }
         fails { Policy.parse(Json.encode(value + ("guidancePaths" to listOf("src/Production.kt")))) }
@@ -292,7 +293,7 @@ internal class AdapterTest {
     @Test fun commandInspectAndPrepareWriteOnlySanitizedBundlesAndRejectWrongRepositoryOrPublication() = runBlocking {
         val repository = MemoryRepository().also { it.add(1); it.add(2) }
         val environment = mapOf("REVIEW_LEARNING_POLICY" to Json.encode(mapOf("version" to 1, "host" to policy.host,
-            "repository" to policy.repository, "base" to "dev", "humanIds" to policy.humanIds, "ownerIds" to policy.ownerIds,
+            "repository" to policy.repository, "base" to "dev",
             "automationIds" to policy.automationIds, "guidancePaths" to policy.guidancePaths)),
             "GITHUB_REPOSITORY" to policy.repository, "GITHUB_TOKEN" to "unused", "REVIEW_LEARNING_MODEL" to "approved",
             "REVIEW_LEARNING_MAX_AI_CREDITS" to "2", "REVIEW_LEARNING_ENABLED" to "true")
@@ -347,7 +348,7 @@ internal class AdapterTest {
             override val policy = com.microsoft.identity.learning.policy.copy(host = "msft.ghe.com")
         }
         val environment = mapOf("REVIEW_LEARNING_POLICY" to Json.encode(mapOf("version" to 1, "host" to "msft.ghe.com",
-            "repository" to policy.repository, "base" to "dev", "humanIds" to policy.humanIds, "ownerIds" to policy.ownerIds,
+            "repository" to policy.repository, "base" to "dev",
             "automationIds" to policy.automationIds, "guidancePaths" to policy.guidancePaths)),
             "GITHUB_REPOSITORY" to policy.repository, "GITHUB_TOKEN" to "unused-ghe-fixture", "REVIEW_LEARNING_ENABLED" to "true")
         var calls = 0
@@ -398,7 +399,7 @@ internal class AdapterTest {
 
     @Test fun publicationAdmissionRejectsMissingAttestationWrongEventsAndBotRegistryBeforeClientInitialization() = runBlocking {
         val contract = Json.encode(mapOf("version" to 1, "host" to policy.host, "repository" to policy.repository,
-            "base" to policy.base, "humanIds" to policy.humanIds, "ownerIds" to policy.ownerIds,
+            "base" to policy.base,
             "automationIds" to policy.automationIds, "guidancePaths" to policy.guidancePaths))
         val environment = mapOf("REVIEW_LEARNING_POLICY" to contract, "GITHUB_REPOSITORY" to policy.repository,
             "REVIEW_LEARNING_ENABLED" to "true", "GITHUB_TOKEN" to "unused") + publicationContext
@@ -417,6 +418,7 @@ internal class AdapterTest {
             mapOf("GITHUB_EVENT_NAME" to "push"),
             mapOf("GITHUB_EVENT_NAME" to "pull_request"),
             mapOf("GITHUB_EVENT_NAME" to "pull_request_target"),
+            mapOf("GITHUB_EVENT_NAME" to "schedule", "GITHUB_REF" to "refs/heads/feature"),
             mapOf("GITHUB_REF" to "refs/heads/feature"),
             mapOf("GITHUB_SERVER_URL" to "https://msft.ghe.com"),
             mapOf("REVIEW_LEARNING_POLICY" to contract.replace("\"github.com\"", "\"msft.ghe.com\"")),
@@ -434,6 +436,30 @@ internal class AdapterTest {
             }
             assertEquals(0, clients)
             assertEquals(0L, Files.size(output))
+        } finally {
+            Files.delete(output)
+        }
+    }
+
+    @Test fun scheduledRunOnDevAdmitsPrepareAndApprovedPublication() = runBlocking {
+        val repository = MemoryRepository().also { it.add(1); it.add(2) }
+        val source = packet(repository)
+        val contract = Json.encode(mapOf("version" to 1, "host" to policy.host, "repository" to policy.repository,
+            "base" to policy.base, "automationIds" to policy.automationIds, "guidancePaths" to policy.guidancePaths))
+        val scheduled = mapOf("REVIEW_LEARNING_POLICY" to contract, "GITHUB_REPOSITORY" to policy.repository,
+            "GITHUB_TOKEN" to "unused", "REVIEW_LEARNING_MODEL" to "approved",
+            "REVIEW_LEARNING_MAX_AI_CREDITS" to "30", "REVIEW_LEARNING_ENABLED" to "true") +
+            publicationContext + ("GITHUB_EVENT_NAME" to "schedule")
+        val output = Files.createTempFile("scheduled-learning-fixture-", ".json")
+        try {
+            val runner = Command(scheduled, { _, _ -> repository },
+                { _, _, _ -> Engine { Json.encode(proposal(source)) } }, clock = { now })
+            assertEquals(true, runner.run(arrayOf("inspect", output.toString()))["hasSignal"])
+            assertEquals(1, runner.run(arrayOf("prepare", output.toString()))["ruleCount"])
+            fails { runBlocking { Command(scheduled + ("REVIEW_LEARNING_PUBLISH_APPROVED" to "false"),
+                { _, _ -> repository }, clock = { now }).run(arrayOf("publish", output.toString())) } }
+            assertEquals("draft_created", runner.run(arrayOf("publish", output.toString()))["status"])
+            assertEquals(1, repository.openLearningPulls().size)
         } finally {
             Files.delete(output)
         }

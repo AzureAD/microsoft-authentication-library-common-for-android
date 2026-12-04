@@ -80,8 +80,8 @@ internal class Extractor(private val repository: Repository, private val now: In
     }
 
     private suspend fun evidence(comment: Comment, pull: Pull, comments: List<Comment>, paths: Set<String>): Evidence? {
-        if (!policy.human(comment.actor) || comment.automated || comment.actor.id == pull.author.id) {
-            exclude("not_independent_registered_human")
+        if (!policy.trustedHuman(comment.actor, comment.authorAssociation) || comment.automated || comment.actor.id == pull.author.id) {
+            exclude("not_independent_org_or_repo_member")
             return null
         }
         ensure(comment.body.length <= 16_000, "Comment exceeds the evidence limit")
@@ -102,7 +102,6 @@ internal class Extractor(private val repository: Repository, private val now: In
             rule = judgment.rule
             where = judgment.location
             severe = judgment.severe
-            ensure(!severe || comment.actor.id in policy.ownerIds, "Only an independent approved owner can authorize single-case capture")
         } else {
             rule = comment.body.trim()
             where = location(comment) ?: run { exclude("missing_immutable_code_citation"); return null }
@@ -125,7 +124,7 @@ internal class Extractor(private val repository: Repository, private val now: In
         val code = lines.subList(where.first - 1, where.last).joinToString("\n")
         Safety.verify(rule + "\n" + code + "\n" + (source?.body ?: ""), policy)
         val citation = Citation(comment.id, comment.kind, pull.number, comment.actor.id, hash(comment.body), comment.url,
-            where, hash(code), source?.id, source?.body?.let(::hash))
+            where, hash(code), source?.id, source?.body?.let(::hash), comment.authorAssociation)
         val id = hash("${policy.host}/${policy.repository}/${comment.kind}/${comment.id}/${citation.actorId}/${citation.bodyHash}/${citation.codeHash}/${citation.authorSourceHash}")
         return Evidence(id, rule, citation, code, severe, comment.threadResolved)
     }

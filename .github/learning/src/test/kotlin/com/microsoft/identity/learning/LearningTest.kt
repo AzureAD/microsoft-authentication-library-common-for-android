@@ -31,7 +31,7 @@ internal const val topic = ".github/skills/code-review/references/correctness-ap
 internal const val testPublisherAppId = 5721098L
 internal const val testPublisherBotId = 355590207L
 internal val policy = Policy("github.com", "AzureAD/microsoft-authentication-library-common-for-android",
-    "dev", setOf(1, 2, 3), setOf(2), setOf(99, testPublisherBotId), setOf(topic))
+    "dev", setOf(99, testPublisherBotId), setOf(topic))
 
 internal class MemoryRepository : Repository {
     override val policy: Policy = com.microsoft.identity.learning.policy
@@ -49,7 +49,12 @@ internal class MemoryRepository : Repository {
     private val parents = mutableMapOf<String, String>()
 
     init { files[topic to base] = "## Invariants\nOld guidance.\n" }
-    fun add(number: Long, actor: Actor = Actor(1, "User"), body: String = "Keep the IPC response contract compatible with old callers."): Comment {
+    fun add(
+        number: Long,
+        actor: Actor = Actor(1, "User"),
+        body: String = "Keep the IPC response contract compatible with old callers.",
+        authorAssociation: String? = "MEMBER"
+    ): Comment {
         val commit = number.toString(16).padStart(40, '0')
         val path = "src/Case$number.kt"
         pulls[number] = Pull(number, Actor(3, "User"), "dev", "fix-$number", now, true, false, commit,
@@ -57,7 +62,8 @@ internal class MemoryRepository : Repository {
         paths[number] = setOf(path)
         files[path to commit] = "// case $number\nval contract = \"$number\"\nreturn contract\n"
         val comment = Comment(number * 10, "inline", number, actor, body,
-            "${policy.web}/pull/$number#discussion_r${number * 10}", path, commit, 3)
+            "${policy.web}/pull/$number#discussion_r${number * 10}", path, commit, 3,
+            authorAssociation = authorAssociation)
         notes[number] = listOf(comment)
         return comment
     }
@@ -172,33 +178,40 @@ internal class LearningTest {
         assertEquals(1, result.evidence.size)
     }
 
-    @Test fun onlyIndependentRegisteredHumanReviewersArePrimary() = runBlocking {
+    @Test fun onlyIndependentOrgOrRepoMembersArePrimary() = runBlocking {
         val repository = MemoryRepository()
-        repository.add(1)
-        repository.add(2, Actor(99, "User"))
-        repository.add(3, Actor(3, "User"))
-        repository.add(4, Actor(777, "User"))
+        repository.add(1, Actor(1, "User"), authorAssociation = "MEMBER")
+        repository.add(2, Actor(4, "User"), authorAssociation = "OWNER")
+        repository.add(3, Actor(5, "User"), authorAssociation = "COLLABORATOR")
+        repository.add(4, Actor(99, "User"), authorAssociation = "MEMBER")
+        repository.add(5, Actor(3, "User"), authorAssociation = "MEMBER")
+        repository.add(6, Actor(777, "User"), authorAssociation = "CONTRIBUTOR")
+        repository.add(7, Actor(778, "User"), authorAssociation = "NONE")
+        repository.add(8, Actor(779, "User"), authorAssociation = null)
+        repository.add(9, Actor(780, "Bot"), authorAssociation = "MEMBER")
         val result = packet(repository)
-        assertEquals(listOf(1L), result.evidence.map { it.citation.pr })
-        assertFalse(result.hasSignal)
+        assertEquals(listOf(1L, 2L, 3L), result.evidence.map { it.citation.pr })
+        assertTrue(result.hasSignal)
     }
 
-    @Test fun independentOwnerAdjudicationQualifiesAuthorCorrection() = runBlocking {
+    @Test fun independentMemberAdjudicationQualifiesAuthorCorrection() = runBlocking {
         val repository = MemoryRepository()
         val author = repository.add(1, Actor(3, "User"), "The existing superclass catch already handles this.")
         val record = Json.encode(mapOf("version" to 1, "sourceCommentId" to author.id, "decision" to "verified",
             "rule" to "Verify exception inheritance before reporting an unhandled subtype.",
             "path" to author.path, "commit" to author.commit, "firstLine" to 1, "lastLine" to 3, "severeSingleCase" to true))
-        val owner = author.copy(id = 11, actor = Actor(2, "User"), body = "```review-learning-adjudication\n$record\n```")
-        repository.notes[1] = listOf(author, owner)
+        val reviewer = author.copy(id = 11, actor = Actor(2, "User"), authorAssociation = "MEMBER",
+            body = "```review-learning-adjudication\n$record\n```")
+        repository.notes[1] = listOf(author, reviewer)
         val result = packet(repository)
         assertTrue(result.hasSignal)
         assertEquals(2L, result.evidence.single().citation.actorId)
+        assertEquals("MEMBER", result.evidence.single().citation.authorAssociation)
         assertEquals(author.id, result.evidence.single().citation.authorSourceId)
         assertTrue(result.evidence.single().severe)
     }
 
-    @Test fun authorCannotAdjudicateOwnReplyAndNonOwnerCannotAuthorizeSevereCapture() = runBlocking {
+    @Test fun authorAndExternalUsersCannotAdjudicateOrAuthorizeSevereCapture() = runBlocking {
         val repository = MemoryRepository()
         val author = repository.add(1, Actor(3, "User"))
         val record = Json.encode(mapOf("version" to 1, "sourceCommentId" to author.id, "decision" to "verified",
@@ -207,8 +220,19 @@ internal class LearningTest {
         repository.notes[1] = listOf(author, author.copy(id = 11, body = "```review-learning-adjudication\n$record\n```"))
         assertTrue(packet(repository).evidence.isEmpty())
         repository.notes[1] = listOf(author, author.copy(id = 11, actor = Actor(1, "User"),
-            body = "```review-learning-adjudication\n$record\n```"))
-        fails { runBlocking { packet(repository) } }
+            authorAssociation = "CONTRIBUTOR", body = "```review-learning-adjudication\n$record\n```"))
+        assertTrue(packet(repository).evidence.isEmpty())
+
+        // Validator also rejects severe evidence without a trusted org/repo member association or from automationIds.
+        repository.notes[1] = listOf(author, author.copy(id = 11, actor = Actor(2, "User"),
+            authorAssociation = "MEMBER", body = "```review-learning-adjudication\n$record\n```"))
+        val valid = packet(repository)
+        val untrustedAssoc = valid.copy(evidence = listOf(valid.evidence.single().copy(
+            citation = valid.evidence.single().citation.copy(authorAssociation = "CONTRIBUTOR"))))
+        fails { runBlocking { Validator(repository).validate(untrustedAssoc, proposal(untrustedAssoc)) } }
+        val automationActor = valid.copy(evidence = listOf(valid.evidence.single().copy(
+            citation = valid.evidence.single().citation.copy(actorId = 99))))
+        fails { runBlocking { Validator(repository).validate(automationActor, proposal(automationActor)) } }
     }
 
     @Test fun guidancePrsAndUnmergedPrsNeverTeachTheLearner() = runBlocking {
@@ -316,7 +340,7 @@ internal class LearningTest {
             repository.pulls[active.number] = active.copy(open = false, merged = merged, closedAt = now)
             if (merged) repository.notes[active.number] = listOf(Comment(active.number * 10, "review", active.number,
                 Actor(2, "User"), "", "${policy.web}/pull/${active.number}", reviewState = "APPROVED",
-                reviewCommit = active.headSha, reviewedAt = now.toString()))
+                reviewCommit = active.headSha, reviewedAt = now.toString(), authorAssociation = "MEMBER"))
             val (state, stateSha) = Publisher(repository, now).checkpoint()
             val result = Extractor(repository, now).extract(state, stateSha)
             assertEquals(setOf(if (merged) "accepted" else "declined"), result.nextState.decisions.map { it.outcome }.toSet())
@@ -592,8 +616,10 @@ internal class LearningTest {
         val merged = draft.copy(open = false, merged = true, closedAt = now)
         repository.pulls[draft.number] = merged
         val review = Comment(1000, "review", draft.number, Actor(99, "Bot"), "", draft.url,
-            reviewState = "APPROVED", reviewCommit = draft.headSha, reviewedAt = now.toString())
+            reviewState = "APPROVED", reviewCommit = draft.headSha, reviewedAt = now.toString(), authorAssociation = "MEMBER")
         repository.notes[draft.number] = listOf(review)
+        fails { runBlocking { repository.requireHumanApproval(merged) } }
+        repository.notes[draft.number] = listOf(review.copy(actor = Actor(2, "User"), authorAssociation = "CONTRIBUTOR"))
         fails { runBlocking { repository.requireHumanApproval(merged) } }
         repository.notes[draft.number] = listOf(review.copy(actor = Actor(2, "User"), reviewCommit = "b".repeat(40)))
         fails { runBlocking { repository.requireHumanApproval(merged) } }
@@ -639,7 +665,7 @@ internal class LearningTest {
     @Test fun graphqlResolutionIsContextAndGraphqlErrorsDoNotBecomeNoSignal() = runBlocking {
         val comment = """[{"id":10,"user":{"id":1,"type":"User"},"body":"Verified invariant",
             "html_url":"${policy.web}/pull/1#discussion_r10","original_commit_id":"${"a".repeat(40)}",
-            "path":"src/A.kt","side":"RIGHT","original_line":3}]"""
+            "path":"src/A.kt","side":"RIGHT","original_line":3,"author_association":"MEMBER"}]"""
         val github = GitHub(policy, Transport { method, path, _ ->
             when {
                 method == "POST" && path == "/graphql" -> Response(200,
@@ -649,7 +675,9 @@ internal class LearningTest {
                 else -> Response(200, "[]")
             }
         })
-        assertEquals(true, github.comments(1).single().threadResolved)
+        val parsed = github.comments(1).single()
+        assertEquals(true, parsed.threadResolved)
+        assertEquals("MEMBER", parsed.authorAssociation)
         val broken = GitHub(policy, Transport { method, _, _ -> Response(200,
             if (method == "POST") """{"errors":[{"message":"not available"}]}""" else "[]") })
         fails { runBlocking { broken.comments(1) } }

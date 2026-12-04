@@ -33,20 +33,22 @@ The runtime does not depend on the product Common library.
 
 ## Default-off operation
 
-Learning runs only on manual dispatch, an explicitly approved PR preview,
-or a separately approved pre-merge publication test.
-There is no scheduled trigger in the initial pilot.
-Without `REVIEW_LEARNING_ENABLED=true`, no extraction, CLI installation,
-synthesis, checkpoint write, or guidance publication job runs. The offline
-verification job can still run.
+Learning runs on manual dispatch, a twice-weekly schedule on `dev` (Mondays and
+Thursdays at 16:00 UTC), an explicitly approved PR preview, or a separately
+approved pre-merge publication test.
+Without `REVIEW_LEARNING_ENABLED=true`, scheduled runs and all extraction, CLI
+installation, synthesis, checkpoint write, and guidance publication jobs are
+skipped. Offline PR verification still runs on tooling PRs.
 
-The dispatch defaults to `dry-run`, which produces a short-lived, validated
+Manual dispatch defaults to `dry-run`, which produces a short-lived, validated
 proposal artifact but writes no GitHub branches or PRs. Publication additionally
-requires either dispatch mode `propose` on `dev` or the explicit pre-merge
-publication-test authorization described below. Both require
-`REVIEW_LEARNING_PUBLISH_APPROVED=true`, plus the explicit owner confirmation
-`REVIEW_LEARNING_PROTECTION_VERIFIED=true`. These variables are not provisioned
-by this change. Enabling learning does not disable or alter native Copilot reviews.
+requires either dispatch mode `propose` on `dev`, a scheduled run on `dev`, or
+the explicit pre-merge publication-test authorization described below. All
+publication paths require `REVIEW_LEARNING_PUBLISH_APPROVED=true`, plus the
+explicit owner confirmation `REVIEW_LEARNING_PROTECTION_VERIFIED=true`. While
+`REVIEW_LEARNING_PUBLISH_APPROVED` is unset or `false`, scheduled runs stay
+read-only (`prepare` only). Enabling learning does not disable or alter native
+Copilot reviews.
 
 ## Live preview before merging the tooling PR
 
@@ -67,11 +69,11 @@ sandbox for arbitrary workflow edits by repository writers.
    **Settings > Secrets and variables > Actions > Variables**, set
    `REVIEW_LEARNING_PREVIEW_SHA` to that full 40-character commit SHA.
    The workflow checks out that exact revision, not the PR's merge ref.
-3. An approved human whose immutable ID is in the policy's `ownerIds` applies
-   the label `learning-live-preview` to that PR targeting `dev`. A maintainer
-   may need to create the label first. Applying it is the explicit request for
-   the potentially billed run; a bot or an unregistered reviewer cannot
-   authorize it.
+3. A non-automated human user with repository label permissions applies the
+   label `learning-live-preview` to that PR targeting `dev`. A maintainer may
+   need to create the label first. Applying it is the explicit request for the
+   potentially billed run; a bot or listed automation account cannot authorize
+   it, and the PR head SHA must match the admin-pinned `REVIEW_LEARNING_PREVIEW_SHA`.
 4. Open **Actions > Review guidance learning**, select the run for that
    `labeled` event, and expand `prepare`. `inspect` reports the number of
    qualifying evidence records and whether there is signal. Only usable new
@@ -107,11 +109,14 @@ below, with its independent SHA approval.
 
 ## Evidence policy
 
-- Only registered, verified `User` identities that are not automation identities
-  can provide primary review evidence. Identities use host-local immutable
-  numeric IDs, not display names or login-pattern matching.
-- A PR author's reply is context only. A different registered owner/reviewer can
-  explicitly verify that correction against code; their adjudication becomes
+- Only independent human `User` accounts that are organization/repository
+  members (`author_association` in `OWNER`, `MEMBER`, or `COLLABORATOR`), not
+  automated via a GitHub App (`performed_via_github_app == null`), and not in
+  `automationIds` can provide primary review evidence. External public
+  commenters (`CONTRIBUTOR`, `FIRST_TIME_CONTRIBUTOR`, `NONE`, or missing) and
+  bots are excluded.
+- A PR author's reply is context only. A different independent org/repo member
+  can explicitly verify that correction against code; their adjudication becomes
   the primary evidence. Authors cannot verify themselves.
 - Every candidate needs an immutable code citation in the source PR's changed
   paths. Inline RIGHT-side comments use their original commit/line. General
@@ -138,8 +143,9 @@ below, with its independent SHA approval.
   correct. Authentication failures, invalid contracts, and pagination exhaustion
   fail the run; they are not reported as "no signal."
 - Two distinct PRs and distinct commit/code witnesses are required for a rule.
-  Identical copied/backported witnesses do not count twice. An independent
-  registered owner may explicitly approve a severe single case.
+  Identical copied/backported witnesses (even at different file paths) do not
+  count twice. An independent org/repo member may explicitly approve a severe
+  single case via an adjudication record.
 - The model checks durability and semantic duplication; deterministic validation
   additionally rejects exact existing statements, unsupported citations,
   path escapes, overlapping edits, and oversized/rewrite-style proposals.
@@ -168,9 +174,10 @@ source comment must be in the same PR and authored by its human author.
 ````
 
 The commit must be anchored to the PR and the source range must exist.
-`severeSingleCase=true` requires an independent approved owner ID; ordinary
-reviewers cannot grant that exception. A generic "LGTM," thread resolution, or
-an automated paraphrase is insufficient.
+`severeSingleCase=true` requires an independent org/repo member (`OWNER`,
+`MEMBER`, or `COLLABORATOR`); external contributors, bots, and the PR author
+cannot grant that exception. A generic "LGTM," thread resolution, or an
+automated paraphrase is insufficient.
 
 ## Owner-approved configuration
 
@@ -207,8 +214,6 @@ Policy template:
   "host": "github.com",
   "repository": "AzureAD/microsoft-authentication-library-common-for-android",
   "base": "dev",
-  "humanIds": [],
-  "ownerIds": [],
   "automationIds": [355590207],
   "guidancePaths": [
     ".github/skills/code-review/references/correctness-api-compatibility.md",
@@ -219,15 +224,17 @@ Policy template:
 }
 ```
 
-Empty human/owner registries intentionally fail validation. Obtain IDs through
-approved host API discovery and have repository owners approve the registry.
-Record known Copilot/custom reviewer/service identities, including User-typed
-service accounts, in `automationIds`, so they cannot become primary evidence.
-Register the publisher's verified Bot ID (`REVIEW_LEARNING_PUBLISH_BOT_ID`) in
-`automationIds` before publication so interrupted publications can be recovered
-and bot-authored drafts are never treated as human evidence; a display-name
-match is insufficient. Do not copy a GitHub.com numeric identity into a GHE
-registry. The GHE publisher is not enabled.
+Human reviewers are scoped automatically to independent organization/repository
+members (`author_association` in `OWNER`, `MEMBER`, `COLLABORATOR`) with
+`User` actor type and no `performed_via_github_app`, so no manual team-member
+ID list needs to be maintained. Record known Copilot/custom reviewer/service
+identities, including `User`-typed service accounts, in `automationIds`, so
+they cannot become primary evidence. Register the publisher's verified Bot ID
+(`REVIEW_LEARNING_PUBLISH_BOT_ID`) in `automationIds` before publication so
+interrupted publications can be recovered and bot-authored drafts are never
+treated as human evidence; a display-name match is insufficient. Do not copy a
+GitHub.com numeric identity into a GHE registry. The GHE publisher is not
+enabled.
 
 Paths must refer to existing `.github/copilot-instructions.md` or existing
 focused `.github/skills/code-review/references/*.md` topics. The learner cannot
@@ -270,8 +277,8 @@ using the repository-scoped publishing GitHub App.
    Set `REVIEW_LEARNING_PUBLISH_TEST_SHA` to the reviewed PR's full 40-character
    head SHA. This is separate from the read-only `REVIEW_LEARNING_PREVIEW_SHA`;
    setting the latter alone cannot enable publishing.
-5. Set `REVIEW_LEARNING_PUBLISH_APPROVED=true`. An approved human owner in the
-   policy's `ownerIds` then applies **`learning-publish-test`** to the tooling PR.
+5. Set `REVIEW_LEARNING_PUBLISH_APPROVED=true`. A non-automated human maintainer
+   then applies **`learning-publish-test`** to the tooling PR.
    Create that label first if needed. This explicit label event starts a new
    run using the exact approved head commit for verification, generation, and
    the separate publisher. Open **Actions > Review guidance learning** and
@@ -294,7 +301,7 @@ proposals can checkpoint without opening a PR and do not prove PR creation.
 Only the separate publisher job receives the publishing App private key and
 mints a short-lived repository-scoped installation token (`Contents` +
 `Pull requests` write).
-The same-repository, open-PR, target-`dev`, registered human owner, exact
+The same-repository, open-PR, target-`dev`, non-automated human sender, exact
 publication-test SHA, protection-confirmation, App/bot registration, and
 publication-enable gates are repeated in workflow admission and the CLI before
 API initialization.
@@ -307,10 +314,13 @@ sandbox for malicious edits by repository writers; review the authorized code.
 ### Publishing after the tooling merge
 
 Once normal review has merged the tooling into `dev`, production publication
-still uses **Actions > Review guidance learning > Run workflow > branch `dev` >
-mode `propose`**, with the same owner prerequisites and enablement flags.
-This does not require the publication-test label or SHA. Ordinary pushes and
-the read-only preview label cannot publish. No scheduled run is added here.
+runs automatically twice weekly on `dev` (**Mondays and Thursdays at 16:00 UTC**)
+or on demand via **Actions > Review guidance learning > Run workflow > branch
+`dev` > mode `propose`**, using the same owner prerequisites and enablement
+flags. Scheduled and manual `dev` runs share a single concurrency group so they
+cannot race on checkpoint or draft creation. This does not require the
+publication-test label or SHA. Ordinary pushes and the read-only preview label
+cannot publish.
 
 Because draft PRs are opened by the dedicated publishing GitHub App rather than
 the built-in `GITHUB_TOKEN`, standard `pull_request` CI workflows trigger
@@ -373,7 +383,8 @@ the active proposal, and an unchanged-evidence fingerprint. Evidence
 dispositions expire after 180 days. Raw review comments/code are not stored
 there.
 Merged guidance is recorded as accepted only after verifying a current-head
-approval from an independent registered human, not merely because it merged.
+approval from an independent org/repo member (`OWNER`, `MEMBER`, or
+`COLLABORATOR`), not merely because it merged.
 
 Sub-threshold evidence stays pending. An empty synthesis result records only a
 snapshot fingerprint, not a claim that the human feedback was correct,
@@ -397,7 +408,7 @@ failure rather than an overwrite. No branches or historic reviews are deleted.
 
 The CLI rejects publication before client initialization unless owner
 confirmation and publication approval are both explicitly true, the Actions
-context is either a manual GitHub.com dispatch on `dev` or the separately
+context is either a manual GitHub.com dispatch or scheduled run on `dev` or the separately
 authorized exact-revision PR publication-test event, and the publishing App ID
 plus verified `[bot]` user ID (`REVIEW_LEARNING_PUBLISH_BOT_ID` in
 `automationIds`) are configured. It then checks ordinary branch metadata to

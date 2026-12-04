@@ -37,6 +37,7 @@ internal const val MAX_SOURCE_BYTES = 128_000
 internal const val MAX_CHECKPOINT_BYTES = MAX_SOURCE_BYTES
 internal const val MAX_PENDING_PRS = 500
 internal const val MAX_CHECKPOINT_DECISIONS = 750
+internal val TRUSTED_AUTHOR_ASSOCIATIONS = setOf("OWNER", "MEMBER", "COLLABORATOR")
 
 internal open class LearningFailure(message: String) : RuntimeException(message)
 internal class SourceTooLarge : LearningFailure("Source file exceeds the limit")
@@ -152,8 +153,6 @@ internal data class Policy(
     val host: String,
     val repository: String,
     val base: String,
-    val humanIds: Set<Long>,
-    val ownerIds: Set<Long>,
     val automationIds: Set<Long>,
     val guidancePaths: Set<String>,
     val lookbackDays: Int = 30,
@@ -168,9 +167,7 @@ internal data class Policy(
         ensure(host in setOf("github.com", "msft.ghe.com"), "Unsupported host")
         ensure(repository.matches(Regex("[A-Za-z0-9_.-]+/[A-Za-z0-9_.-]+")), "Invalid repository")
         ensure(base == "dev", "This pilot only targets dev")
-        ensure(humanIds.isNotEmpty() && ownerIds.isNotEmpty(), "Approved human and owner identity registries are required")
-        ensure((humanIds + ownerIds).all { it > 0 } && automationIds.all { it > 0 }, "Invalid identity registry")
-        ensure(((humanIds + ownerIds) intersect automationIds).isEmpty(), "Conflicting identity registries")
+        ensure(automationIds.all { it > 0 }, "Invalid identity registry")
         ensure(lookbackDays in 1..180 && maxPages in 1..20, "Invalid extraction bounds")
         ensure(guidancePaths.isNotEmpty() && guidancePaths.size <= 20, "Invalid guidance allowlist")
         ensure(guidancePaths.all {
@@ -179,8 +176,11 @@ internal data class Policy(
         }, "Only existing review instructions and focused references may be edited")
     }
 
-    fun human(actor: Actor): Boolean =
-        actor.type == "User" && actor.id in humanIds + ownerIds && actor.id !in automationIds
+    fun trustedHuman(actor: Actor, authorAssociation: String?): Boolean =
+        actor.type == "User" &&
+            actor.id > 0 &&
+            actor.id !in automationIds &&
+            authorAssociation in TRUSTED_AUTHOR_ASSOCIATIONS
 
     fun isLearningPull(pull: Pull): Boolean =
         pull.base == base && pull.headRepository == repository && pull.head.startsWith(proposalPrefix)
@@ -188,10 +188,10 @@ internal data class Policy(
     companion object {
         fun parse(text: String): Policy {
             val root = Json.parse(text).obj()
-            root.fields(setOf("version", "host", "repository", "base", "humanIds", "ownerIds", "automationIds", "guidancePaths"),
+            root.fields(setOf("version", "host", "repository", "base", "automationIds", "guidancePaths"),
                 setOf("lookbackDays", "maxPages"))
             ensure(root.number("version") == 1L, "Unsupported policy version")
-            fun ids(name: String): Set<Long> = root.list(name).map {
+            val automationIds = root.list("automationIds").map {
                 val wrapper = JsonObject().also { obj -> obj.add("id", it) }
                 wrapper.number("id")
             }.toSet()
@@ -206,7 +206,7 @@ internal data class Policy(
                 return number.toInt()
             }
             return Policy(root.text("host"), root.text("repository"), root.text("base"),
-                ids("humanIds"), ids("ownerIds"), ids("automationIds"), paths,
+                automationIds, paths,
                 bound("lookbackDays", 30, 180), bound("maxPages", 10, 20)).also { it.verify() }
         }
     }
@@ -219,11 +219,12 @@ internal data class Pull(val number: Long, val author: Actor, val base: String, 
 internal data class Comment(val id: Long, val kind: String, val pr: Long, val actor: Actor, val body: String,
     val url: String, val path: String? = null, val commit: String? = null, val line: Int? = null,
     val rootId: Long? = null, val threadResolved: Boolean? = null, val automated: Boolean = false,
-    val reviewState: String? = null, val reviewCommit: String? = null, val reviewedAt: String? = null)
+    val reviewState: String? = null, val reviewCommit: String? = null, val reviewedAt: String? = null,
+    val authorAssociation: String? = null)
 internal data class Location(val path: String, val commit: String, val first: Int, val last: Int)
 internal data class Citation(val commentId: Long, val kind: String, val pr: Long, val actorId: Long,
     val bodyHash: String, val url: String, val location: Location, val codeHash: String,
-    val authorSourceId: Long? = null, val authorSourceHash: String? = null)
+    val authorSourceId: Long? = null, val authorSourceHash: String? = null, val authorAssociation: String? = null)
 internal data class Evidence(val id: String, val rule: String, val citation: Citation, val code: String,
     val severe: Boolean = false, val threadResolved: Boolean? = null)
 internal data class Decision(val evidenceId: String, val outcome: String, val recordedAt: String)
@@ -257,7 +258,7 @@ internal fun evidenceFingerprint(guidance: Map<String, String>, evidence: List<E
 internal suspend fun Repository.requireHumanApproval(pull: Pull) {
     val latest = mutableMapOf<Long, Pair<Instant, Comment>>()
     for (review in comments(pull.number)) {
-        if (review.kind != "review" || !policy.human(review.actor) || review.automated ||
+        if (review.kind != "review" || !policy.trustedHuman(review.actor, review.authorAssociation) || review.automated ||
             review.actor.id == pull.author.id || review.reviewState !in setOf("APPROVED", "CHANGES_REQUESTED", "DISMISSED")) continue
         val submitted = review.reviewedAt ?: continue
         val time = try { Instant.parse(submitted) } catch (_: java.time.format.DateTimeParseException) {
@@ -269,5 +270,5 @@ internal suspend fun Repository.requireHumanApproval(pull: Pull) {
         }
     }
     ensure(latest.values.any { it.second.reviewState == "APPROVED" && it.second.reviewCommit == pull.headSha },
-        "Merged guidance has no verifiable current-head approval from an independent registered human")
+        "Merged guidance has no verifiable current-head approval from an independent org/repo member")
 }
