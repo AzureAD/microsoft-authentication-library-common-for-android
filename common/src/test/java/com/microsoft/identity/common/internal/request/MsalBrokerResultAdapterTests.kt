@@ -27,6 +27,7 @@ import com.microsoft.identity.common.internal.broker.BrokerResult
 import com.microsoft.identity.common.internal.cache.ActiveBrokerCacheUpdater.Companion.ACTIVE_BROKER_PACKAGE_NAME_KEY
 import com.microsoft.identity.common.internal.result.MsalBrokerResultAdapter
 import com.microsoft.identity.common.internal.result.MsalBrokerResultAdapter.REMOVE_RT_FROM_AAD_RESULT_MSAL_PROTOCOL_VERSION
+import com.microsoft.identity.common.internal.util.GzipUtil
 import com.microsoft.identity.common.java.cache.CacheRecord
 import com.microsoft.identity.common.java.cache.ICacheRecord
 import com.microsoft.identity.common.java.commands.webapps.WebAppsAccountItem
@@ -35,14 +36,22 @@ import com.microsoft.identity.common.java.dto.AadDeviceIdRecord
 import com.microsoft.identity.common.java.dto.AccountRecord
 import com.microsoft.identity.common.java.exception.ClientException
 import com.microsoft.identity.common.java.exception.UiRequiredException
+import com.microsoft.identity.common.java.flighting.CommonFlight
+import com.microsoft.identity.common.java.flighting.CommonFlightsManager
+import com.microsoft.identity.common.java.flighting.IFlightConfig
+import com.microsoft.identity.common.java.flighting.IFlightsManager
+import com.microsoft.identity.common.java.flighting.IFlightsProvider
 import com.microsoft.identity.common.java.request.SdkType
 import com.microsoft.identity.common.java.result.LocalAuthenticationResult
 import com.microsoft.identity.common.java.telemetry.ClientDataInfo
 import com.microsoft.identity.common.java.util.SchemaUtil
 import com.microsoft.identity.internal.testutils.MockRecords
 import lombok.SneakyThrows
+import org.json.JSONObject
+import org.junit.After
 import org.junit.Assert
 import org.junit.Assert.assertEquals
+import org.junit.Assert.assertFalse
 import org.junit.Assert.assertNotNull
 import org.junit.Assert.assertNull
 import org.junit.Assert.assertTrue
@@ -52,6 +61,11 @@ import org.robolectric.RobolectricTestRunner
 
 @RunWith(RobolectricTestRunner::class)
 class MsalBrokerResultAdapterTests {
+
+    @After
+    fun tearDown() {
+        CommonFlightsManager.resetFlightsManager()
+    }
 
     fun getInstance(): MsalBrokerResultAdapter {
         return MsalBrokerResultAdapter(true)
@@ -937,6 +951,183 @@ class MsalBrokerResultAdapterTests {
         val deserialized = adapter.brokerResultFromBundle(resultBundle)
 
         assertNull(deserialized.onboardingBlob)
+    }
+
+    // ==================== bundleFromAccounts refresh-token omission flight tests ====================
+
+    private fun setOmitRefreshTokenFromAccountsBundleFlight(enabled: Boolean) {
+        val provider = object : IFlightsProvider {
+            override fun isFlightEnabled(flightConfig: IFlightConfig): Boolean =
+                if (flightConfig === CommonFlight.OMIT_REFRESH_TOKEN_FROM_BROKER_ACCOUNTS_BUNDLE) {
+                    enabled
+                } else {
+                    flightConfig.defaultValue as? Boolean ?: false
+                }
+
+            override fun getBooleanValue(flightConfig: IFlightConfig): Boolean = isFlightEnabled(flightConfig)
+            override fun getIntValue(flightConfig: IFlightConfig): Int = flightConfig.defaultValue as Int
+            override fun getDoubleValue(flightConfig: IFlightConfig): Double = flightConfig.defaultValue as Double
+            override fun getStringValue(flightConfig: IFlightConfig): String = flightConfig.defaultValue as String
+            override fun getJsonValue(flightConfig: IFlightConfig): JSONObject = flightConfig.defaultValue as JSONObject
+        }
+        val manager = object : IFlightsManager {
+            override fun getFlightsProvider(): IFlightsProvider = provider
+            override fun getFlightsProvider(waitForConfigsWithTimeoutInMs: Long): IFlightsProvider = provider
+            override fun getFlightsProviderForTenant(tenantId: String): IFlightsProvider = provider
+            override fun getFlightsProviderForTenant(tenantId: String, waitForConfigsWithTimeoutInMs: Long): IFlightsProvider = provider
+        }
+        CommonFlightsManager.initializeCommonFlightsManager(manager)
+    }
+
+    @Test
+    fun testOmitRefreshTokenFromBrokerAccountsBundleFlight_DefaultIsTrue() {
+        CommonFlightsManager.resetFlightsManager()
+        assertEquals("OmitRefreshTokenFromBrokerAccountsBundle", CommonFlight.OMIT_REFRESH_TOKEN_FROM_BROKER_ACCOUNTS_BUNDLE.key)
+        assertEquals(true, CommonFlight.OMIT_REFRESH_TOKEN_FROM_BROKER_ACCOUNTS_BUNDLE.defaultValue)
+        assertTrue(
+            CommonFlightsManager.getFlightsProvider()
+                .isFlightEnabled(CommonFlight.OMIT_REFRESH_TOKEN_FROM_BROKER_ACCOUNTS_BUNDLE)
+        )
+    }
+
+    @Test
+    fun testBundleFromAccounts_FlightOff_PreservesLegacyRefreshTokenInBundle() {
+        setOmitRefreshTokenFromAccountsBundleFlight(false)
+        val msaIdToken = MockRecords.getMockIdTokenRecord_MSA().apply { secret = "MSA_ID_TOKEN_SECRET" }
+        val msaRt = MockRecords.getMockRefreshTokenRecord_MSA().apply { secret = "MSA_REFRESH_TOKEN_SECRET" }
+        val aadIdToken = MockRecords.getMockIdTokenRecord_AAD().apply { secret = "AAD_ID_TOKEN_SECRET" }
+        val aadRt = MockRecords.getMockRefreshTokenRecord_AAD().apply { secret = "AAD_REFRESH_TOKEN_SECRET" }
+        val msaRecord = CacheRecord.builder()
+            .account(MockRecords.getMockAccountRecord_MSA())
+            .idToken(msaIdToken)
+            .refreshToken(msaRt)
+            .build()
+        val aadRecord = CacheRecord.builder()
+            .account(MockRecords.getMockAccountRecord_AAD())
+            .idToken(aadIdToken)
+            .refreshToken(aadRt)
+            .build()
+
+        val adapter = MsalBrokerResultAdapter()
+
+        // Uncompressed protocol version
+        val uncompressedBundle = adapter.bundleFromAccounts(listOf(msaRecord, aadRecord), null)
+        val uncompressedJson = uncompressedBundle.getString(AuthenticationConstants.Broker.BROKER_ACCOUNTS)
+        assertNotNull(uncompressedJson)
+        assertTrue(uncompressedJson!!.contains(msaRt.secret))
+        assertTrue(uncompressedJson.contains(aadRt.secret))
+        val roundTrippedUncompressed = adapter.getAccountsFromResultBundle(uncompressedBundle)
+        assertEquals(2, roundTrippedUncompressed.size)
+        assertNotNull(roundTrippedUncompressed[0].refreshToken)
+        assertNotNull(roundTrippedUncompressed[1].refreshToken)
+
+        // Compressed protocol version
+        val compressedBundle = adapter.bundleFromAccounts(listOf(msaRecord, aadRecord), "18.0")
+        val compressedBytes = compressedBundle.getByteArray(AuthenticationConstants.Broker.BROKER_ACCOUNTS_COMPRESSED)
+        assertNotNull(compressedBytes)
+        val decompressedJson = GzipUtil.decompressBytesToString(compressedBytes!!)
+        assertTrue(decompressedJson.contains(msaRt.secret))
+        assertTrue(decompressedJson.contains(aadRt.secret))
+    }
+
+    @Test
+    fun testBundleFromAccounts_FlightOff_RecordWithoutRefreshTokenRoundTrips() {
+        setOmitRefreshTokenFromAccountsBundleFlight(false)
+        val accountRecord = MockRecords.getMockAccountRecord_AAD()
+        val idTokenRecord = MockRecords.getMockIdTokenRecord_AAD()
+        val recordWithoutRt = CacheRecord.builder()
+            .account(accountRecord)
+            .idToken(idTokenRecord)
+            .build()
+
+        val adapter = MsalBrokerResultAdapter()
+        val bundle = adapter.bundleFromAccounts(listOf(recordWithoutRt), "18.0")
+        val accounts = adapter.getAccountsFromResultBundle(bundle)
+
+        assertEquals(1, accounts.size)
+        assertEquals(accountRecord.homeAccountId, accounts[0].account.homeAccountId)
+        assertEquals(idTokenRecord.secret, accounts[0].idToken.secret)
+        assertNull(accounts[0].refreshToken)
+    }
+
+    @Test
+    fun testBundleFromAccounts_FlightOn_OmitsRefreshTokenAcrossCompressedAndUncompressedBundles() {
+        setOmitRefreshTokenFromAccountsBundleFlight(true)
+        val msaRt = MockRecords.getMockRefreshTokenRecord_MSA().apply { secret = "MSA_REFRESH_TOKEN_SECRET" }
+        val aadRt = MockRecords.getMockRefreshTokenRecord_AAD().apply { secret = "AAD_REFRESH_TOKEN_SECRET" }
+        val msaAccount = MockRecords.getMockAccountRecord_MSA()
+        val msaIdToken = MockRecords.getMockIdTokenRecord_MSA().apply { secret = "MSA_ID_TOKEN_SECRET" }
+        val aadAccount = MockRecords.getMockAccountRecord_AAD()
+        val aadIdToken = MockRecords.getMockIdTokenRecord_AAD().apply { secret = "AAD_ID_TOKEN_SECRET" }
+        val msaRecord = CacheRecord.builder()
+            .account(msaAccount)
+            .idToken(msaIdToken)
+            .refreshToken(msaRt)
+            .build()
+        val aadRecord = CacheRecord.builder()
+            .account(aadAccount)
+            .idToken(aadIdToken)
+            .refreshToken(aadRt)
+            .build()
+
+        val adapter = MsalBrokerResultAdapter()
+
+        // Uncompressed protocol version
+        val uncompressedBundle = adapter.bundleFromAccounts(listOf(msaRecord, aadRecord), null)
+        val uncompressedJson = uncompressedBundle.getString(AuthenticationConstants.Broker.BROKER_ACCOUNTS)
+        assertNotNull(uncompressedJson)
+        assertFalse(uncompressedJson!!.contains(msaRt.secret))
+        assertFalse(uncompressedJson.contains(aadRt.secret))
+        assertFalse(uncompressedJson.contains("mRefreshToken"))
+
+        val roundTrippedUncompressed = adapter.getAccountsFromResultBundle(uncompressedBundle)
+        assertEquals(2, roundTrippedUncompressed.size)
+        assertEquals(msaAccount.homeAccountId, roundTrippedUncompressed[0].account.homeAccountId)
+        assertEquals(msaIdToken.secret, roundTrippedUncompressed[0].idToken.secret)
+        assertNull(roundTrippedUncompressed[0].refreshToken)
+        assertEquals(aadAccount.homeAccountId, roundTrippedUncompressed[1].account.homeAccountId)
+        assertEquals(aadIdToken.secret, roundTrippedUncompressed[1].idToken.secret)
+        assertNull(roundTrippedUncompressed[1].refreshToken)
+
+        // Compressed protocol version
+        val compressedBundle = adapter.bundleFromAccounts(listOf(msaRecord, aadRecord), "18.0")
+        val compressedBytes = compressedBundle.getByteArray(AuthenticationConstants.Broker.BROKER_ACCOUNTS_COMPRESSED)
+        assertNotNull(compressedBytes)
+        val decompressedJson = GzipUtil.decompressBytesToString(compressedBytes!!)
+        assertFalse(decompressedJson.contains(msaRt.secret))
+        assertFalse(decompressedJson.contains(aadRt.secret))
+        assertFalse(decompressedJson.contains("mRefreshToken"))
+
+        val roundTrippedCompressed = adapter.getAccountsFromResultBundle(compressedBundle)
+        assertEquals(2, roundTrippedCompressed.size)
+        assertNull(roundTrippedCompressed[0].refreshToken)
+        assertNull(roundTrippedCompressed[1].refreshToken)
+        assertEquals(msaAccount.homeAccountId, roundTrippedCompressed[0].account.homeAccountId)
+        assertEquals(aadAccount.homeAccountId, roundTrippedCompressed[1].account.homeAccountId)
+    }
+
+    @Test
+    fun testBundleFromAccounts_FlightOn_RecordWithoutRefreshTokenAndResourceAccountRoundTrip() {
+        setOmitRefreshTokenFromAccountsBundleFlight(true)
+        val accountRecord = MockRecords.getMockAccountRecord_AAD()
+        val idTokenRecord = MockRecords.getMockIdTokenRecord_AAD()
+        val recordWithoutRt = CacheRecord.builder()
+            .account(accountRecord)
+            .idToken(idTokenRecord)
+            .build()
+
+        val adapter = MsalBrokerResultAdapter()
+        val bundle = adapter.bundleFromAccounts(listOf(recordWithoutRt), "18.0")
+
+        val accounts = adapter.getAccountsFromResultBundle(bundle)
+        assertEquals(1, accounts.size)
+        assertEquals(accountRecord.homeAccountId, accounts[0].account.homeAccountId)
+        assertEquals(idTokenRecord.secret, accounts[0].idToken.secret)
+        assertNull(accounts[0].refreshToken)
+
+        val resourceAccountRecord = adapter.resourceAccountRecordFromBundle(bundle)
+        assertEquals(accountRecord.homeAccountId, resourceAccountRecord.account.homeAccountId)
+        assertNull(resourceAccountRecord.refreshToken)
     }
 
 }
