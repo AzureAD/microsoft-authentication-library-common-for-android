@@ -280,7 +280,7 @@ internal class PreviewTest {
         assertFalse(workflow.contains("ownerIds"))
         assertFalse(workflow.contains("humanIds"))
         assertTrue(workflow.contains("schedule:\n    - cron: '0 16 * * 1,4'"))
-        assertTrue(workflow.contains("group: review-learning-\${{ github.repository }}-\${{ github.event_name == 'pull_request' && 'pull_request' || 'base' }}"))
+        assertTrue(workflow.contains("group: review-learning-\${{ github.repository }}-\${{ (github.event_name != 'pull_request' || (github.event.action == 'labeled' && github.event.label.name == '$PUBLISH_TEST_LABEL')) && 'publish' || 'pull_request' }}"))
         assertTrue(verification.substringBefore("    runs-on:").contains("github.event_name != 'schedule' || vars.REVIEW_LEARNING_ENABLED == 'true'"))
         for (gate in listOf(
             "github.event.action == 'labeled'", "github.event.label.name == '$PREVIEW_LABEL'",

@@ -90,6 +90,13 @@ internal class Extractor(private val repository: Repository, private val now: In
         val rule: String
         val where: Location
         val severe: Boolean
+        val anchoredCommits = buildSet {
+            add(pull.headSha)
+            for (item in comments) {
+                item.commit?.let(::add)
+                item.reviewCommit?.let(::add)
+            }
+        }
         if (judgment != null) {
             source = comments.singleOrNull { it.id == judgment.sourceId && it.actor.id == pull.author.id }
             if (source == null || source.automated || source.actor.type != "User" || source.actor.id in policy.automationIds) {
@@ -97,7 +104,7 @@ internal class Extractor(private val repository: Repository, private val now: In
                 return null
             }
             ensure(comment.actor.id != source.actor.id, "An author cannot adjudicate their own correction")
-            ensure(judgment.location.commit in comments.mapNotNull { it.commit } + pull.headSha,
+            ensure(judgment.location.commit in anchoredCommits,
                 "Adjudicated source commit is not anchored to this PR")
             rule = judgment.rule
             where = judgment.location
@@ -106,7 +113,7 @@ internal class Extractor(private val repository: Repository, private val now: In
             rule = comment.body.trim()
             where = location(comment) ?: run { exclude("missing_immutable_code_citation"); return null }
             severe = false
-            ensure(where.commit in comments.mapNotNull { it.commit } + pull.headSha,
+            ensure(where.commit in anchoredCommits,
                 "General code citation is not anchored to this PR")
         }
         if (rule.isBlank()) { exclude("empty_comment"); return null }

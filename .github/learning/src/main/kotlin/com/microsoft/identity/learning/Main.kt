@@ -173,9 +173,10 @@ internal class Learner(private val repository: Repository, private val now: Inst
             """.trimMargin()
             Codec.proposal(engine().generate(prompt))
         }
-        Validator(repository).validate(packet, proposal)
+        val validated = Validator(repository).validate(packet, proposal)
         val result = Bundle(repository = packet.repository, baseSha = packet.baseSha, stateSha = stateSha,
             proposal = proposal, evidenceFingerprint = packet.evidenceFingerprint, synthesized = packet.hasSignal)
+        if (validated.files.isNotEmpty()) provenanceManifest(result, packet)
         return result to mapOf("status" to packet.reason, "hasSignal" to packet.hasSignal,
             "evidenceCount" to packet.evidence.size, "ruleCount" to proposal.rules.size,
             "synthesisInvocations" to if (packet.hasSignal) 1 else 0, "exclusions" to extractor.exclusions)

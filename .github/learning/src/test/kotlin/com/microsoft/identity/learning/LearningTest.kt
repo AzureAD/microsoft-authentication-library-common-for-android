@@ -682,4 +682,155 @@ internal class LearningTest {
             if (method == "POST") """{"errors":[{"message":"not available"}]}""" else "[]") })
         fails { runBlocking { broken.comments(1) } }
     }
+
+    @Test fun reviewCommitIdsAnchorOrdinaryCitationsAndAdjudicationsAfterSubsequentPushes() = runBlocking {
+        val repository = MemoryRepository()
+        val reviewedSha = "1".repeat(40)
+        val laterHeadSha = "2".repeat(40)
+        val unrelatedSha = "3".repeat(40)
+        val path = "src/Reviewed.kt"
+        repository.pulls[1] = Pull(1, Actor(3, "User"), "dev", "fix-review-anchor", now, merged = true, open = false,
+            headSha = laterHeadSha, url = "${policy.web}/pull/1", headRepository = policy.repository)
+        repository.paths[1] = setOf(path)
+        repository.files[path to reviewedSha] = "// reviewed snapshot\nval safe = true\nreturn safe\n"
+        repository.files[path to unrelatedSha] = "// unrelated snapshot\nval safe = false\nreturn safe\n"
+
+        // 1. Ordinary review-body permalink referencing reviewCommit (different from pull.headSha, no inline comments).
+        val reviewWithPermalink = Comment(
+            id = 101, kind = "review", pr = 1, actor = Actor(1, "User"),
+            body = "Preserve compatibility here: ${policy.web}/blob/$reviewedSha/$path#L1-L3",
+            url = "${policy.web}/pull/1#pullrequestreview-101",
+            reviewState = "CHANGES_REQUESTED", reviewCommit = reviewedSha, reviewedAt = now.toString(),
+            authorAssociation = "MEMBER"
+        )
+        repository.notes[1] = listOf(reviewWithPermalink)
+        val ordinaryResult = packet(repository)
+        assertEquals(1, ordinaryResult.evidence.size)
+        assertEquals(reviewedSha, ordinaryResult.evidence.single().citation.location.commit)
+
+        // 2. Adjudication in a follow-up comment referencing the earlier reviewCommit.
+        val authorReply = Comment(
+            id = 102, kind = "issue", pr = 1, actor = Actor(3, "User"),
+            body = "Handled by base class.", url = "${policy.web}/pull/1#issuecomment-102",
+            authorAssociation = "MEMBER"
+        )
+        val record = Json.encode(mapOf("version" to 1, "sourceCommentId" to authorReply.id, "decision" to "verified",
+            "rule" to "Verify reviewed commit anchors remain valid after later pushes.",
+            "path" to path, "commit" to reviewedSha, "firstLine" to 1, "lastLine" to 3, "severeSingleCase" to true))
+        val adjudicationComment = Comment(
+            id = 103, kind = "issue", pr = 1, actor = Actor(2, "User"),
+            body = "```review-learning-adjudication\n$record\n```",
+            url = "${policy.web}/pull/1#issuecomment-103", authorAssociation = "MEMBER"
+        )
+        repository.notes[1] = listOf(reviewWithPermalink.copy(body = ""), authorReply, adjudicationComment)
+        val adjudicatedResult = packet(repository)
+        assertTrue(adjudicatedResult.hasSignal)
+        assertEquals(reviewedSha, adjudicatedResult.evidence.single().citation.location.commit)
+
+        // 3. Unanchored commits (not headSha, commit, or reviewCommit) still fail closed.
+        repository.notes[1] = listOf(reviewWithPermalink.copy(
+            body = "Unanchored: ${policy.web}/blob/$unrelatedSha/$path#L1-L3"))
+        fails { runBlocking { packet(repository) } }
+        val badRecord = Json.encode(mapOf("version" to 1, "sourceCommentId" to authorReply.id, "decision" to "verified",
+            "rule" to "Reject commits not anchored to this PR.",
+            "path" to path, "commit" to unrelatedSha, "firstLine" to 1, "lastLine" to 3, "severeSingleCase" to true))
+        repository.notes[1] = listOf(reviewWithPermalink.copy(body = ""), authorReply,
+            adjudicationComment.copy(body = "```review-learning-adjudication\n$badRecord\n```"))
+        fails { runBlocking { packet(repository) } }
+    }
+
+    @Test fun finalGuidanceFileByteLimitEnforcedWithBoundaryRoundTrip() = runBlocking {
+        // Build a base guidance file so the edited version lands on exact MAX_SOURCE_BYTES UTF-8 bytes.
+        val replacement = "Keep public IPC response keys compatible with existing callers."
+        val header = "## Invariants\n"
+        val anchor = "Old guidance."
+        val padding = "x".repeat(MAX_SOURCE_BYTES - header.length - replacement.length - 1)
+        val baseContent = "$header$padding\n$anchor"
+        assertTrue(baseContent.toByteArray(Charsets.UTF_8).size <= MAX_SOURCE_BYTES)
+
+        val exactRepo = MemoryRepository().also { it.add(1); it.add(2); it.files[topic to it.base] = baseContent }
+        val exactSource = packet(exactRepo)
+        val exactProposal = proposal(exactSource)
+        val validated = Validator(exactRepo).validate(exactSource, exactProposal)
+        val edited = validated.files.getValue(topic)
+        assertEquals(MAX_SOURCE_BYTES, edited.toByteArray(Charsets.UTF_8).size)
+        val exactBundle = Bundle(repository = policy.repository, baseSha = exactSource.baseSha, stateSha = null,
+            proposal = exactProposal, evidenceFingerprint = exactSource.evidenceFingerprint, synthesized = true)
+        assertEquals("draft_created", Publisher(exactRepo, now).publish(exactBundle))
+        val draft = exactRepo.openLearningPulls().single()
+        val encoded = Base64.getEncoder().encodeToString(edited.toByteArray(Charsets.UTF_8))
+        val github = GitHub(policy, Transport { _, _, _ ->
+            Response(200, """{"type":"file","encoding":"base64","size":$MAX_SOURCE_BYTES,"content":"$encoded"}""")
+        })
+        assertEquals(edited, github.source(topic, draft.headSha))
+
+        // Adding a 2-byte UTF-8 character ('é') pushes the final file to MAX_SOURCE_BYTES + 1 UTF-8 bytes
+        // even though its Char length is MAX_SOURCE_BYTES. Both Validator and Publisher must reject with zero writes.
+        val oversizedRepo = MemoryRepository().also { it.add(1); it.add(2); it.files[topic to it.base] = baseContent }
+        val oversizedSource = packet(oversizedRepo)
+        val oversizedReplacement = replacement.dropLast(1) + "\u00e9"
+        val oversizedProposal = Proposal(1, listOf(Rule("ipc-compatibility",
+            "Keep public IPC response keys compatible with existing callers.",
+            oversizedSource.evidence.map { it.id }, listOf(Edit(topic, anchor, oversizedReplacement)))))
+        assertEquals(MAX_SOURCE_BYTES, ("$header$padding\n$oversizedReplacement").length)
+        assertEquals(MAX_SOURCE_BYTES + 1, ("$header$padding\n$oversizedReplacement").toByteArray(Charsets.UTF_8).size)
+        fails { runBlocking { Validator(oversizedRepo).validate(oversizedSource, oversizedProposal) } }
+        val oversizedBundle = Bundle(repository = policy.repository, baseSha = oversizedSource.baseSha, stateSha = null,
+            proposal = oversizedProposal, evidenceFingerprint = oversizedSource.evidenceFingerprint, synthesized = true)
+        fails { runBlocking { Publisher(oversizedRepo, now).publish(oversizedBundle) } }
+        assertTrue(oversizedRepo.writes.isEmpty())
+        assertTrue(oversizedRepo.openLearningPulls().isEmpty())
+    }
+
+    @Test fun provenanceManifestByteLimitEnforcedWithBoundaryRoundTripAndRecovery() = runBlocking {
+        suspend fun buildRepoAndBundle(secondAnchorLen: Int): Triple<MemoryRepository, Packet, Bundle> {
+            val firstAnchor = "A1-" + "a".repeat(60_000)
+            val secondAnchor = "A2-" + "b".repeat(secondAnchorLen)
+            val guidance = "## Invariants\n$firstAnchor\n$secondAnchor\n"
+            assertTrue("Base guidance must fit source limit", guidance.toByteArray(Charsets.UTF_8).size <= MAX_SOURCE_BYTES)
+            val repo = MemoryRepository().also { it.add(1); it.add(2); it.files[topic to it.base] = guidance }
+            val source = packet(repo)
+            val prop = Proposal(1, listOf(
+                Rule("ipc-compatibility-one", "Keep public IPC request keys compatible across broker versions.",
+                    source.evidence.map { it.id }, listOf(Edit(topic, firstAnchor, "Updated rule one."))),
+                Rule("ipc-compatibility-two", "Keep public IPC response keys compatible across broker versions.",
+                    source.evidence.map { it.id }, listOf(Edit(topic, secondAnchor, "Updated rule two.")))
+            ))
+            val b = Bundle(repository = policy.repository, baseSha = source.baseSha, stateSha = null,
+                proposal = prop, evidenceFingerprint = source.evidenceFingerprint, synthesized = true)
+            return Triple(repo, source, b)
+        }
+
+        // Probe overhead at secondAnchorLen = 100, then dial to exact MAX_SOURCE_BYTES UTF-8 bytes.
+        val (_, probeSource, probeBundle) = buildRepoAndBundle(100)
+        val probeSize = provenanceManifest(probeBundle, probeSource).toByteArray(Charsets.UTF_8).size
+        val exactLen = 100 + (MAX_SOURCE_BYTES - probeSize)
+        val (exactRepo, exactSource, exactBundle) = buildRepoAndBundle(exactLen)
+        val exactManifest = provenanceManifest(exactBundle, exactSource)
+        assertEquals(MAX_SOURCE_BYTES, exactManifest.toByteArray(Charsets.UTF_8).size)
+
+        // Exact boundary publishes, round-trips through GitHub.source(), and recovers via Publisher.checkpoint().
+        exactRepo.failStateWrite = true
+        fails { runBlocking { Publisher(exactRepo, now).publish(exactBundle) } }
+        val draft = exactRepo.openLearningPulls().single()
+        val committedManifest = exactRepo.files[".github/review-learning-proposal.json" to draft.headSha]!!
+        assertEquals(exactManifest, committedManifest)
+        val encoded = Base64.getEncoder().encodeToString(committedManifest.toByteArray(Charsets.UTF_8))
+        val github = GitHub(policy, Transport { _, _, _ ->
+            Response(200, """{"type":"file","encoding":"base64","size":$MAX_SOURCE_BYTES,"content":"$encoded"}""")
+        })
+        assertEquals(committedManifest, github.source(".github/review-learning-proposal.json", draft.headSha))
+        exactRepo.failStateWrite = false
+        val (recoveredState, _) = Publisher(exactRepo, now).checkpoint()
+        assertNotNull(recoveredState.active)
+        assertEquals(draft.number, recoveredState.active!!.number)
+
+        // One byte over MAX_SOURCE_BYTES fails closed in both Learner.prepare() and Publisher.publish() with zero writes.
+        val (overRepo, overSource, overBundle) = buildRepoAndBundle(exactLen + 1)
+        fails { provenanceManifest(overBundle, overSource) }
+        fails { runBlocking { Learner(overRepo, now).prepare { Engine { Json.encode(overBundle.proposal) } } } }
+        fails { runBlocking { Publisher(overRepo, now).publish(overBundle) } }
+        assertTrue(overRepo.writes.isEmpty())
+        assertTrue(overRepo.openLearningPulls().isEmpty())
+    }
 }

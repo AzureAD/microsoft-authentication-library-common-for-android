@@ -136,10 +136,22 @@ internal class Validator(private val repository: Repository) {
             ensure(ranges.zipWithNext().all { (first, second) -> first.second <= second.first }, "Overlapping guidance edits")
             var result = original
             for ((first, last, after) in ranges.asReversed()) result = result.substring(0, first) + after + result.substring(last)
+            ensure(result.toByteArray(Charsets.UTF_8).size <= MAX_SOURCE_BYTES, "Edited guidance exceeds the byte limit")
             result
         }
         return Validated(packet, proposal, files)
     }
+}
+
+internal fun provenanceManifest(input: Bundle, packet: Packet): String {
+    val manifest = Json.encode(mapOf(
+        "bundle" to input,
+        "sourcePrs" to input.proposal.rules.flatMap { rule ->
+            rule.evidenceIds.map { id -> packet.evidence.single { it.id == id }.citation.pr }
+        }.distinct()
+    ))
+    ensure(manifest.toByteArray(Charsets.UTF_8).size <= MAX_SOURCE_BYTES, "Provenance manifest exceeds the byte limit")
+    return manifest
 }
 
 internal data class Bundle(val version: Int = 1, val repository: String, val baseSha: String, val stateSha: String?,
@@ -242,10 +254,12 @@ internal class Publisher(private val repository: Repository, private val now: ja
         val branch = policy.proposalPrefix + hash(input.baseSha + "/" + input.stateSha + "/" + Json.encode(input.proposal)).take(16)
         val ids = input.proposal.rules.flatMap { it.evidenceIds }.distinct()
         Codec.encodeState(packet.nextState.copy(active = Active(Long.MAX_VALUE, branch, ids)))
-        val manifest = Json.encode(mapOf("bundle" to input,
-            "sourcePrs" to input.proposal.rules.flatMap { rule -> rule.evidenceIds.map { id ->
-                packet.evidence.single { it.id == id }.citation.pr } }.distinct()))
+        val manifest = provenanceManifest(input, packet)
         val files = validated.files + (manifestPath to manifest)
+        for ((path, content) in files) {
+            ensure(content.toByteArray(Charsets.UTF_8).size <= MAX_SOURCE_BYTES,
+                "Published file exceeds the byte limit: $path")
+        }
         val existing = repository.branchSha(branch)
         if (existing == null) {
             val commit = repository.commit(packet.baseSha, files,

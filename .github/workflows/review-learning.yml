@@ -42,7 +42,7 @@ permissions:
   contents: read
 
 concurrency:
-  group: review-learning-${{ github.repository }}-${{ github.event_name == 'pull_request' && 'pull_request' || 'base' }}
+  group: review-learning-${{ github.repository }}-${{ (github.event_name != 'pull_request' || (github.event.action == 'labeled' && github.event.label.name == 'learning-publish-test')) && 'publish' || 'pull_request' }}
   cancel-in-progress: false
 
 jobs:

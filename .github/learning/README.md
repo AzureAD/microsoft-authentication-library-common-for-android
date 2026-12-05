@@ -317,10 +317,11 @@ Once normal review has merged the tooling into `dev`, production publication
 runs automatically twice weekly on `dev` (**Mondays and Thursdays at 16:00 UTC**)
 or on demand via **Actions > Review guidance learning > Run workflow > branch
 `dev` > mode `propose`**, using the same owner prerequisites and enablement
-flags. Scheduled and manual `dev` runs share a single concurrency group so they
-cannot race on checkpoint or draft creation. This does not require the
-publication-test label or SHA. Ordinary pushes and the read-only preview label
-cannot publish.
+flags. All publication-capable events (scheduled runs, manual `dev` dispatches,
+and `learning-publish-test` PR events) share a single repository-wide
+concurrency group (`-publish`) so they cannot race on checkpoint or draft
+creation. This does not require the publication-test label or SHA. Ordinary
+pushes and the read-only preview label cannot publish.
 
 Because draft PRs are opened by the dedicated publishing GitHub App rather than
 the built-in `GITHUB_TOKEN`, standard `pull_request` CI workflows trigger
