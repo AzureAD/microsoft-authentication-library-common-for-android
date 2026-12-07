@@ -580,7 +580,18 @@ public enum CommonFlight implements IFlightConfig {
             owner = "shjameel",
             type = FlagType.RELEASE,
             premortem = "docs/premortem/ENFORCE_PKEYAUTH_SUBMIT_URL_ORIGIN_VALIDATION-Premortem.md")
-    ENFORCE_PKEYAUTH_SUBMIT_URL_ORIGIN_VALIDATION("EnforcePKeyAuthSubmitUrlOriginValidation", false);
+    ENFORCE_PKEYAUTH_SUBMIT_URL_ORIGIN_VALIDATION("EnforcePKeyAuthSubmitUrlOriginValidation", false),
+
+    /**
+     * Kill switch for omitting refresh token records when serializing account lists into a broker
+     * accounts result bundle in {@code MsalBrokerResultAdapter#bundleFromAccounts}. Enabled by
+     * default; disable via ECS to restore legacy serialization if needed.
+     */
+    @FlightMeta(
+            owner = "pedroro",
+            type = FlagType.KILL_SWITCH,
+            premortem = "docs/premortem/OMIT_REFRESH_TOKEN_FROM_BROKER_ACCOUNTS_BUNDLE-Premortem.md")
+    OMIT_REFRESH_TOKEN_FROM_BROKER_ACCOUNTS_BUNDLE("OmitRefreshTokenFromBrokerAccountsBundle", true);
 
     private String key;
     private Object defaultValue;
