@@ -581,7 +581,20 @@ public enum CommonFlight implements IFlightConfig {
             owner = "pedroro",
             type = FlagType.KILL_SWITCH,
             premortem = "docs/premortem/OMIT_REFRESH_TOKEN_FROM_BROKER_ACCOUNTS_BUNDLE-Premortem.md")
-    OMIT_REFRESH_TOKEN_FROM_BROKER_ACCOUNTS_BUNDLE("OmitRefreshTokenFromBrokerAccountsBundle", true);
+    OMIT_REFRESH_TOKEN_FROM_BROKER_ACCOUNTS_BUNDLE("OmitRefreshTokenFromBrokerAccountsBundle", true),
+
+    /**
+     * Flight to enable active broker discovery latency OpenTelemetry telemetry in
+     * {@code BrokerDiscoveryClient} and {@code BrokerDiscoveryManager}.
+     * Default is {@code false} in code, on configuration failure, and in production; disabling
+     * immediately stops new discovery latency spans and optional protocol bundle keys on subsequent
+     * discovery boundaries.
+     */
+    @FlightMeta(
+            owner = "androididentity",
+            type = FlagType.RELEASE,
+            premortem = "docs/premortem/ENABLE_BROKER_DISCOVERY_LATENCY_TELEMETRY-Premortem.md")
+    ENABLE_BROKER_DISCOVERY_LATENCY_TELEMETRY("EnableBrokerDiscoveryLatencyTelemetry", false);
 
     private String key;
     private Object defaultValue;
