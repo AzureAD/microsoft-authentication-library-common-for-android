@@ -45,9 +45,12 @@ import com.microsoft.identity.common.java.dto.IAccountRecord;
 import com.microsoft.identity.common.java.exception.ClientException;
 import com.microsoft.identity.common.java.exception.ErrorStrings;
 import com.microsoft.identity.common.java.exception.ServiceException;
+import com.microsoft.identity.common.java.flighting.CommonFlight;
+import com.microsoft.identity.common.java.flighting.CommonFlightsManager;
 import com.microsoft.identity.common.java.logging.DiagnosticContext;
 import com.microsoft.identity.common.java.logging.Logger;
 import com.microsoft.identity.common.java.logging.LibraryInfoHelper;
+import com.microsoft.identity.common.java.opentelemetry.SpanExtension;
 import com.microsoft.identity.common.java.net.HttpClient;
 import com.microsoft.identity.common.java.net.HttpConstants;
 import com.microsoft.identity.common.java.net.HttpResponse;
@@ -384,7 +387,12 @@ public class MicrosoftStsOAuth2Strategy
 
         if (mConfig.getMultipleCloudsSupported() || request.getMultipleCloudAware()) {
             Logger.verbose(TAG, "get cloud specific authority based on authorization response.");
-            setTokenEndpoint(getCloudSpecificTokenEndpoint(response));
+            if (CommonFlightsManager.INSTANCE.getFlightsProvider()
+                    .isFlightEnabled(CommonFlight.VALIDATE_CLOUD_TOKEN_ENDPOINT)) {
+                setTokenEndpoint(getValidatedCloudSpecificTokenEndpoint(response));
+            } else {
+                setTokenEndpoint(getCloudSpecificTokenEndpoint(response));
+            }
         }
 
         final MicrosoftStsTokenRequest tokenRequest = new MicrosoftStsTokenRequest();
@@ -671,6 +679,51 @@ public class MicrosoftStsOAuth2Strategy
         if (clientException != null) {
             throw new ClientException(clientException, String.format(tokensMissingMessage, tokens));
         }
+    }
+
+    private String getValidatedCloudSpecificTokenEndpoint(
+            @NonNull final MicrosoftStsAuthorizationResponse response) throws ClientException {
+        final String cloudHost = response.getCloudInstanceHostName();
+        if (StringUtil.isNullOrEmpty(cloudHost)) {
+            return getCloudSpecificTokenEndpoint(response);
+        }
+
+        AzureActiveDirectoryCloud cloud =
+                AzureActiveDirectory.getAzureActiveDirectoryCloudFromHostName(cloudHost);
+        if (cloud == null || !cloud.isValidated()) {
+            try {
+                AzureActiveDirectory.ensureCloudDiscoveryForAuthority(mConfig.getAuthorityUrl());
+            } catch (final ClientException e) {
+                SpanExtension.recordOutcome(SpanExtension.current(),
+                        "CloudEndpointSelection", "metadata_unavailable");
+                throw e;
+            }
+            cloud = AzureActiveDirectory.getAzureActiveDirectoryCloudFromHostName(cloudHost);
+        }
+
+        if (cloud == null || !cloud.isValidated()) {
+            SpanExtension.recordOutcome(SpanExtension.current(), "CloudEndpointSelection", "rejected");
+            Logger.warn(TAG, "Cloud endpoint validation rejected.");
+            throw new ClientException(ClientException.UNKNOWN_AUTHORITY,
+                    "Cloud endpoint is not recognized.");
+        }
+
+        final String tokenEndpoint = getCloudSpecificTokenEndpoint(response);
+        boolean hostMatches;
+        try {
+            hostMatches = cloudHost.equalsIgnoreCase(new URL(tokenEndpoint).getHost());
+        } catch (final MalformedURLException e) {
+            hostMatches = false;
+        }
+        if (!hostMatches) {
+            SpanExtension.recordOutcome(SpanExtension.current(), "CloudEndpointSelection", "rejected");
+            Logger.warn(TAG, "Cloud endpoint validation rejected.");
+            throw new ClientException(ClientException.UNKNOWN_AUTHORITY,
+                    "Cloud endpoint is not recognized.");
+        }
+
+        SpanExtension.recordOutcome(SpanExtension.current(), "CloudEndpointSelection", "allowed");
+        return tokenEndpoint;
     }
 
     private String buildCloudSpecificTokenEndpoint(
