@@ -1104,8 +1104,8 @@ public class WebViewAuthorizationFragment extends AuthorizationFragment {
 
     /**
      * Injects the Passkey protocol header into the request headers if the WebAuthN query parameter is present.
-     * If the header already exists, it will not be modified. If the request is from broker and the Passkey registration flight is enabled,
-     * the header will indicate support for both authentication and registration.
+     * For broker requests, the header always indicates support for both authentication and registration.
+     * Otherwise, an existing header is preserved, or an authentication-only header is added.
      *
      * @param requestHeaders The request headers to modify.
      */
@@ -1119,13 +1119,9 @@ public class WebViewAuthorizationFragment extends AuthorizationFragment {
         }
 
         if (isBrokerRequest) {
-            final String passkeyProtocolHeaderValue = CommonFlightsManager.INSTANCE
-                    .getFlightsProvider().isFlightEnabled(CommonFlight.ENABLE_PASSKEY_REGISTRATION)
-                    ? FidoConstants.PASSKEY_PROTOCOL_HEADER_AUTH_AND_REG
-                    : FidoConstants.PASSKEY_PROTOCOL_HEADER_AUTH_ONLY;
             Logger.verbose(methodTag, "Injecting Passkey protocol header for broker request: "
-                    + passkeyProtocolHeaderValue);
-            requestHeaders.put(FidoConstants.PASSKEY_PROTOCOL_HEADER_NAME, passkeyProtocolHeaderValue);
+                    + FidoConstants.PASSKEY_PROTOCOL_HEADER_AUTH_AND_REG);
+            requestHeaders.put(FidoConstants.PASSKEY_PROTOCOL_HEADER_NAME, FidoConstants.PASSKEY_PROTOCOL_HEADER_AUTH_AND_REG);
         } else {
             if (requestHeaders.containsKey(FidoConstants.PASSKEY_PROTOCOL_HEADER_NAME)) {
                 Logger.verbose(methodTag, "Passkey protocol header already exists in request headers  "

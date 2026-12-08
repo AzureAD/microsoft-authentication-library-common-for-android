@@ -89,14 +89,6 @@ public enum CommonFlight implements IFlightConfig {
     ACQUIRE_TOKEN_SILENT_TIMEOUT_MILLISECONDS("AcquireTokenSilentTimeoutMilliSeconds", ACQUIRE_TOKEN_SILENT_DEFAULT_TIMEOUT_MILLISECONDS),
 
     /**
-     * Flight to enable passkey registration feature.
-     */
-    @FlightMeta(
-            owner = "pedroro",
-            type = FlagType.RELEASE)
-    ENABLE_PASSKEY_REGISTRATION("EnablePasskeyRegistration", true),
-
-    /**
      * Flight to control the timeout duration for UrlConnection connect timeout.
      */
     @FlightMeta(
