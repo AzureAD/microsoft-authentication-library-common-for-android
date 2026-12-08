@@ -1,5 +1,6 @@
 vNext
 ----------
+- [MINOR] Declare additive native PSI recovery HELLO supported-algorithm capability with legacy ES256-only semantics, Fixes AB#3845767
 - [MINOR] Add Samsung Internet Browser signing identities to AppRegistry behind default-off EnableSamsungBrowserSso, Fixes AB#3825751
 
 Version 25.1.1
