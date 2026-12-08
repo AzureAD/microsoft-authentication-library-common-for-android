@@ -117,19 +117,45 @@ internal class AdapterTest {
     }
 
     @Test fun sourceLimitsStayEnforcedForDeclaredDecodedAndStreamedSizes() = runBlocking {
-        fun source(size: Int, content: String): String = Json.encode(mapOf("type" to "file", "encoding" to "base64",
-            "size" to size, "content" to java.util.Base64.getEncoder().encodeToString(content.toByteArray(Charsets.UTF_8))))
+        fun source(size: Int, content: String, encoding: String? = "base64", type: String = "file"): String =
+            Json.encode(buildMap<String, Any> {
+                put("type", type)
+                put("size", size)
+                if (encoding != null) put("encoding", encoding)
+                put("content", if (encoding == "base64") {
+                    java.util.Base64.getEncoder().encodeToString(content.toByteArray(Charsets.UTF_8))
+                } else {
+                    content
+                })
+            })
         var response = source(128_000, "x".repeat(128_000))
         val factory = object : Call.Factory {
             override fun newCall(request: Request): Call = StubCall(request, 200, response)
         }
         val github = GitHub(policy, HttpTransport(policy, "unused", factory))
         assertEquals(128_000, github.source("src/Fixture.kt", "a".repeat(40))!!.length)
-        for (oversized in listOf(source(128_001, ""), source(1, "x".repeat(128_001)), "x".repeat(2_000_001))) {
+        for (oversized in listOf(
+            source(128_001, ""),
+            source(1_500_000, "", encoding = "none"),
+            source(1_500_000, "", encoding = null),
+            source(1, "x".repeat(128_001)),
+            "x".repeat(2_000_001)
+        )) {
             response = oversized
             assertThrows(SourceTooLarge::class.java) {
                 runBlocking { github.source("src/Fixture.kt", "a".repeat(40)) }
             }
+        }
+        for (unsupported in listOf(
+            source(128, "", encoding = "none"),
+            source(1_500_000, "", encoding = "none", type = "symlink")
+        )) {
+            response = unsupported
+            val failure = assertThrows(LearningFailure::class.java) {
+                runBlocking { github.source("src/Fixture.kt", "a".repeat(40)) }
+            }
+            assertFalse(failure is SourceTooLarge)
+            assertEquals("Unsupported source object", failure.message)
         }
     }
 

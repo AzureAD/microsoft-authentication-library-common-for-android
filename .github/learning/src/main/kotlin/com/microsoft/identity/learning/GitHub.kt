@@ -251,8 +251,9 @@ internal class GitHub(
         } catch (_: ApiResponseTooLarge) {
             throw SourceTooLarge()
         }
-        ensure(value.text("type") == "file" && value.text("encoding") == "base64", "Unsupported source object")
+        ensure(value.text("type") == "file", "Unsupported source object")
         if (value.number("size") > MAX_SOURCE_BYTES) throw SourceTooLarge()
+        ensure(value.text("encoding") == "base64", "Unsupported source object")
         val decoded = Base64.getDecoder().decode(value.text("content").replace("\n", ""))
         if (decoded.size > MAX_SOURCE_BYTES) throw SourceTooLarge()
         return Charsets.UTF_8.newDecoder().decode(java.nio.ByteBuffer.wrap(decoded)).toString()
