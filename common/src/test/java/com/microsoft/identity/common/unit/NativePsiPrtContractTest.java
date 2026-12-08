@@ -200,6 +200,8 @@ public class NativePsiPrtContractTest {
         assertEquals("native_psi_prt_recovery_succeeded", Broker.NATIVE_PSI_PRT_RECOVERY_SUCCEEDED);
         assertEquals("native_psi_prt_recovery_handler_available",
                 Broker.NATIVE_PSI_PRT_RECOVERY_HANDLER_AVAILABLE);
+        assertEquals("native_psi_prt_recovery_supported_algorithms",
+                Broker.NATIVE_PSI_PRT_RECOVERY_SUPPORTED_ALGORITHMS);
         assertEquals("native_psi_prt_recovery_outcome_unknown",
                 ClientException.NATIVE_PSI_PRT_RECOVERY_OUTCOME_UNKNOWN);
         assertEquals("6.0", Broker.computeMaxHostBrokerProtocol());

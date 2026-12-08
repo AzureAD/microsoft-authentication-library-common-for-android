@@ -1672,6 +1672,18 @@ public final class AuthenticationConstants {
         public static final String NATIVE_PSI_PRT_RECOVERY_HANDLER_AVAILABLE = "native_psi_prt_recovery_handler_available";
 
         /**
+         * Optional HELLO response String[] of case-sensitive JWS algorithms accepted by the native
+         * PSI recovery handler under its current configuration: ES256, ES384 and/or RS256.
+         * Requires the handler flag to be exactly true and the native API's protocol minimum.
+         * Absence on an otherwise-valid legacy response means ES256 only. A present value must
+         * be a nonempty, duplicate-free String[] of supported names; malformed values fail closed.
+         * This is not registration algorithm negotiation or account/storage eligibility.
+         * Callers must check their existing key's algorithm before nonce acquisition/authorization
+         * and recheck the elected active broker and capability before dispatch, without rerouting.
+         */
+        public static final String NATIVE_PSI_PRT_RECOVERY_SUPPORTED_ALGORITHMS = "native_psi_prt_recovery_supported_algorithms";
+
+        /**
          * Boolean to return when broker flights is successfully set.
          */
         public static final String SET_FLIGHTS_SUCCEEDED = "set_flights_succeeded";
