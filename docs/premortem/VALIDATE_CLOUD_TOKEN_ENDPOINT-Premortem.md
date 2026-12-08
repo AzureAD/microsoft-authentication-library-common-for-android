@@ -22,6 +22,7 @@ When enabled, cloud-specific endpoint selection uses validated cloud metadata. W
 | Risk | Impact | Detection | Mitigation |
 |---|---|---|---|
 | A valid cloud alias has not been discovered | Interactive authentication may fail | Compare bounded validation outcomes and authentication failures with the established baseline | Validate supported cloud scenarios before release; correct metadata or pause the affected rollout |
+| A consumer uses a nonstandard endpoint configuration | Endpoint selection behavior may change | Compare supported-configuration tests and authentication error trends | Confirm supported configurations with owners; use the approved release rollback if necessary |
 | Cloud metadata is unavailable | Authentication may fail or take longer | Review bounded metadata-unavailable outcomes and operation failures where telemetry is enabled | Investigate discovery availability; use the approved rollback path if the change causes a regression |
 | A consuming app has not taken the updated dependency | Behavior and monitoring differ across versions | Check released dependency versions and consumer build results | Coordinate SDK and app updates; do not treat an unreleased source change as deployed |
 

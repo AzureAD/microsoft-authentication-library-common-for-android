@@ -66,6 +66,8 @@ public class MicrosoftStsOAuth2StrategyTest {
     private static final String OTHER_HOST = "login.other.example";
     private static final String ORIGINAL_ENDPOINT =
             "https://login.microsoftonline.com/common/oauth2/v2.0/token";
+    private static final String NONCANONICAL_ENDPOINT =
+            "http://user@login.microsoftonline.com/common/oauth2/v2.0/token";
 
     private static final String MOCK_TOKEN_SUCCESS_RESPONSE = "{\n" +
             "\t\"token_type\": \"Bearer\",\n" +
@@ -192,6 +194,31 @@ public class MicrosoftStsOAuth2StrategyTest {
     public void cloudEndpoint_validatedHost_flightOn_works() throws Exception {
         setCloudEndpointValidationEnabled(true);
         assertCloudEndpointAccepted(VALIDATED_HOST);
+    }
+
+    @Test
+    public void cloudEndpoint_noncanonicalEndpoint_flightOff_preservesLegacy() throws Exception {
+        setCloudEndpointValidationEnabled(false);
+        final TestMicrosoftStsOAuth2Strategy strategy = createCloudEndpointStrategy(true);
+        strategy.useTokenEndpoint(NONCANONICAL_ENDPOINT);
+        strategy.createTokenRequest(createCloudEndpointRequest(false),
+                createCloudEndpointResponse(VALIDATED_HOST),
+                new BearerAuthenticationSchemeInternal());
+        Assert.assertEquals(NONCANONICAL_ENDPOINT.replace(ORIGINAL_HOST, VALIDATED_HOST),
+                strategy.getTokenEndpoint());
+    }
+
+    @Test
+    public void cloudEndpoint_noncanonicalEndpoint_flightOn_usesHttpsWithoutUserInfo()
+            throws Exception {
+        setCloudEndpointValidationEnabled(true);
+        final TestMicrosoftStsOAuth2Strategy strategy = createCloudEndpointStrategy(true);
+        strategy.useTokenEndpoint(NONCANONICAL_ENDPOINT);
+        strategy.createTokenRequest(createCloudEndpointRequest(false),
+                createCloudEndpointResponse(VALIDATED_HOST),
+                new BearerAuthenticationSchemeInternal());
+        Assert.assertEquals(ORIGINAL_ENDPOINT.replace(ORIGINAL_HOST, VALIDATED_HOST),
+                strategy.getTokenEndpoint());
     }
 
     @Test

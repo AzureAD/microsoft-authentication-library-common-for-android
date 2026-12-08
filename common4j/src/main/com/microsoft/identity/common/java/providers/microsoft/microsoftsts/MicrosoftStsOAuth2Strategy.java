@@ -708,14 +708,30 @@ public class MicrosoftStsOAuth2Strategy
                     "Cloud endpoint is not recognized.");
         }
 
-        final String tokenEndpoint = getCloudSpecificTokenEndpoint(response);
-        boolean hostMatches;
+        final String tokenEndpoint;
         try {
-            hostMatches = cloudHost.equalsIgnoreCase(new URL(tokenEndpoint).getHost());
-        } catch (final MalformedURLException e) {
-            hostMatches = false;
+            tokenEndpoint = new CommonURIBuilder(mTokenEndpoint)
+                    .setScheme("https")
+                    .setUserInfo(null)
+                    .setHost(cloudHost)
+                    .build().toString();
+        } catch (final URISyntaxException e) {
+            SpanExtension.recordOutcome(SpanExtension.current(), "CloudEndpointSelection", "rejected");
+            Logger.warn(TAG, "Cloud endpoint validation rejected.");
+            throw new ClientException(ClientException.MALFORMED_URL,
+                    "Failed to construct validated token endpoint.", e);
         }
-        if (!hostMatches) {
+
+        boolean endpointMatches;
+        try {
+            final URL parsedEndpoint = new URL(tokenEndpoint);
+            endpointMatches = cloudHost.equalsIgnoreCase(parsedEndpoint.getHost())
+                    && "https".equalsIgnoreCase(parsedEndpoint.getProtocol())
+                    && parsedEndpoint.getUserInfo() == null;
+        } catch (final MalformedURLException e) {
+            endpointMatches = false;
+        }
+        if (!endpointMatches) {
             SpanExtension.recordOutcome(SpanExtension.current(), "CloudEndpointSelection", "rejected");
             Logger.warn(TAG, "Cloud endpoint validation rejected.");
             throw new ClientException(ClientException.UNKNOWN_AUTHORITY,
