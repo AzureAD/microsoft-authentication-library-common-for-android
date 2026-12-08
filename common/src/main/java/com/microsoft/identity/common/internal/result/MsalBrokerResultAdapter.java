@@ -409,16 +409,20 @@ public class MsalBrokerResultAdapter implements IBrokerResultAdapter {
             return null;
         }
 
-        final List<ICacheRecord> cacheRecordsWithoutRT = new ArrayList<>();
+        final List<ICacheRecord> cacheRecordsWithoutRT = new ArrayList<>(originalList.size());
         for (final ICacheRecord record : originalList) {
-            cacheRecordsWithoutRT.add(
-                    CacheRecord.builder()
-                            .account(record.getAccount())
-                            .idToken(record.getIdToken())
-                            .v1IdToken(record.getV1IdToken())
-                            .accessToken(record.getAccessToken())
-                            .build()
-            );
+            if (record == null || record.getRefreshToken() == null) {
+                cacheRecordsWithoutRT.add(record);
+            } else {
+                cacheRecordsWithoutRT.add(
+                        CacheRecord.builder()
+                                .account(record.getAccount())
+                                .idToken(record.getIdToken())
+                                .v1IdToken(record.getV1IdToken())
+                                .accessToken(record.getAccessToken())
+                                .build()
+                );
+            }
         }
 
         return cacheRecordsWithoutRT;
@@ -1311,13 +1315,37 @@ public class MsalBrokerResultAdapter implements IBrokerResultAdapter {
         return resultBundle.getString(AuthenticationConstants.Broker.BROKER_PACKAGE_NAME);
     }
 
+    /**
+     * Serializes a list of {@link ICacheRecord} entries into a broker account-list {@link Bundle}
+     * for account-query IPC responses (e.g., {@code getAccounts}, {@code getCurrentAccount},
+     * {@code provisionResourceAccount}).
+     * <p>
+     * Account-query APIs return account metadata and ID token claims only; downstream account
+     * consumers do not require refresh token credentials. When
+     * {@link CommonFlight#OMIT_REFRESH_TOKEN_FROM_BROKER_ACCOUNTS_BUNDLE} is enabled, any
+     * {@code RefreshTokenRecord} attached to the input records is intentionally omitted prior to
+     * IPC serialization.
+     *
+     * @param cacheRecords              the account cache records to serialize.
+     * @param negotiatedProtocolVersion the negotiated broker protocol version, used to determine
+     *                                  whether the serialized JSON payload may be gzip-compressed.
+     * @return a {@link Bundle} containing the serialized account list.
+     */
     @NonNull
     public Bundle bundleFromAccounts(@NonNull final List<ICacheRecord> cacheRecords,
                                      @Nullable final String negotiatedProtocolVersion) {
         final String methodTag = TAG + ":bundleFromAccounts";
         final Bundle resultBundle = new Bundle();
 
-        final String jsonString = JsonExtensions.getJsonStringFromICacheRecordList(cacheRecords);
+        // Intentionally omit RefreshTokenRecord credentials from account-list IPC responses;
+        // account-query callers only consume account metadata and ID token claims.
+        final List<ICacheRecord> recordsToSerialize =
+                CommonFlightsManager.INSTANCE.getFlightsProvider()
+                        .isFlightEnabled(CommonFlight.OMIT_REFRESH_TOKEN_FROM_BROKER_ACCOUNTS_BUNDLE)
+                        ? removeRefreshTokenFromCacheRecords(cacheRecords)
+                        : cacheRecords;
+
+        final String jsonString = JsonExtensions.getJsonStringFromICacheRecordList(recordsToSerialize);
         if (BrokerProtocolVersionUtil.canCompressBrokerPayloads(negotiatedProtocolVersion)) {
             try {
                 byte[] bytes = GzipUtil.compressString(jsonString);
