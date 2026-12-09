@@ -3,17 +3,6 @@ plugins {
     id 'org.jetbrains.kotlin.jvm'
 }
 
-repositories.clear()
-repositories {
-    maven {
-        url 'https://identitydivision.pkgs.visualstudio.com/_packaging/NewAndroid/maven/v1'
-        credentials {
-            username System.getenv('ENV_VSTS_MVN_CRED_USERNAME') ?: providers.gradleProperty('vstsUsername').getOrNull()
-            password System.getenv('ENV_VSTS_MVN_CRED_ACCESSTOKEN') ?: providers.gradleProperty('vstsMavenAccessToken').getOrNull()
-        }
-    }
-}
-
 dependencies {
     compileOnly "com.android.tools.lint:lint-api:${rootProject.ext.lintVersion}"
     testImplementation "com.android.tools.lint:lint-tests:${rootProject.ext.lintVersion}"
