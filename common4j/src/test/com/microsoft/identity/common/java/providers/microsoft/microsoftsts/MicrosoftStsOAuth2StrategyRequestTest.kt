@@ -16,6 +16,7 @@ import com.microsoft.identity.common.java.crypto.IDevicePopManager
 import com.microsoft.identity.common.java.interfaces.IPlatformComponents
 import com.microsoft.identity.common.java.logging.DiagnosticContext
 import com.microsoft.identity.common.java.providers.microsoft.MicrosoftAuthorizationResponse
+import com.microsoft.identity.common.java.providers.microsoft.azureactivedirectory.AzureActiveDirectoryCloud
 import com.microsoft.identity.common.java.providers.oauth2.OAuth2StrategyParameters
 import com.microsoft.identity.common.java.providers.oauth2.TokenRequest
 import org.junit.Assert.*
@@ -201,10 +202,10 @@ class MicrosoftStsOAuth2StrategyRequestTest {
         strategy = newStrategy()
         strategy.createTokenRequest(
             authorization(),
-            response(mapOf(MicrosoftAuthorizationResponse.CLOUD_INSTANCE_HOST_NAME to "sovereign.example.test")),
+            response(mapOf(MicrosoftAuthorizationResponse.CLOUD_INSTANCE_HOST_NAME to AzureActiveDirectoryCloud.BLEU_CLOUD_HOST)),
             bearer
         )
-        assertEquals("sovereign.example.test", strategy.issuerCacheIdentifierFromTokenEndpoint)
+        assertEquals(AzureActiveDirectoryCloud.BLEU_CLOUD_HOST, strategy.issuerCacheIdentifierFromTokenEndpoint)
     }
 
     @Test
