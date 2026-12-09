@@ -22,14 +22,10 @@
 //  THE SOFTWARE.
 package com.microsoft.identity.common.internal.commands;
 
-import android.util.Log;
-
 import androidx.annotation.NonNull;
 
 import com.microsoft.identity.common.java.controllers.BaseController;
 import com.microsoft.identity.common.java.controllers.IControllerFactory;
-import com.microsoft.identity.common.java.flighting.CommonFlight;
-import com.microsoft.identity.common.java.flighting.CommonFlightsManager;
 import com.microsoft.identity.common.java.result.VoidResult;
 import com.microsoft.identity.common.java.commands.parameters.CommandParameters;
 import com.microsoft.identity.common.java.commands.parameters.SilentTokenCommandParameters;
@@ -65,13 +61,8 @@ public class RefreshOnCommand extends BaseCommand<VoidResult>{
         final TokenResult result = controller.renewAccessToken(commandParameters);
 
         if(!result.getSuccess()) {
-            if (CommonFlightsManager.INSTANCE.getFlightsProvider().isFlightEnabled(CommonFlight.USE_COMMON_LOGGER)) {
-                Logger.error(TAG, "Token refresh failed.", null);
-                Logger.errorPII(TAG, result.getErrorResponse().getError(), null);
-            } else {
-                //noinspection DirectAndroidLog
-                Log.e(TAG, result.getErrorResponse().getError());
-            }
+            Logger.error(TAG, "Token refresh failed.", null);
+            Logger.errorPII(TAG, result.getErrorResponse().getError(), null);
         }
 
         return new VoidResult();

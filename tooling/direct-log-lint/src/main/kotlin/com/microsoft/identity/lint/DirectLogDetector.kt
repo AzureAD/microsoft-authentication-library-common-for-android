@@ -69,7 +69,7 @@ class DirectLogDetector : Detector(), Detector.UastScanner {
             id = "DirectAndroidLog",
             briefDescription = "Direct Android Log emission",
             explanation = "Use the appropriate Logger so logging follows the configured pipeline. " +
-                "Only documented logging sinks and temporary flight-off branches should suppress this issue.",
+                "Only documented logging sinks should suppress this issue.",
             category = Category.CORRECTNESS,
             priority = 7,
             severity = Severity.ERROR,

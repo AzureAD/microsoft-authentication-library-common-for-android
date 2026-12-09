@@ -24,13 +24,10 @@ package com.microsoft.identity.common.adal.internal.util;
 
 import android.net.Uri;
 import android.util.Base64;
-import android.util.Log;
 
 import com.microsoft.identity.common.java.base64.Base64Flags;
 import com.microsoft.identity.common.java.base64.Base64Util;
 import com.microsoft.identity.common.java.exception.ErrorStrings;
-import com.microsoft.identity.common.java.flighting.CommonFlight;
-import com.microsoft.identity.common.java.flighting.CommonFlightsManager;
 import com.microsoft.identity.common.logging.Logger;
 
 import java.io.UnsupportedEncodingException;
@@ -127,12 +124,7 @@ public final class StringExtensions {
         try {
             authority = new URL(endpoint);
         } catch (MalformedURLException e1) {
-            if (CommonFlightsManager.INSTANCE.getFlightsProvider().isFlightEnabled(CommonFlight.USE_COMMON_LOGGER)) {
-                Logger.error(TAG, ErrorStrings.AUTHORITY_URL_NOT_VALID, null);
-            } else {
-                //noinspection DirectAndroidLog
-                Log.e(TAG, ErrorStrings.AUTHORITY_URL_NOT_VALID);
-            }
+            Logger.error(TAG, ErrorStrings.AUTHORITY_URL_NOT_VALID, null);
         }
 
         return authority;

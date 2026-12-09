@@ -94,7 +94,7 @@ class DirectLogDetectorTest {
     }
 
     @Test
-    fun allowsDocumentedSinkFlightOffAndStackTraceHelper() {
+    fun allowsDocumentedSinkAndStackTraceHelper() {
         lint()
             .files(
                 androidLog,
@@ -110,10 +110,6 @@ class DirectLogDetectorTest {
                             Runnable callback = new Runnable() {
                                 public void run() { Log.e("tag", "message"); }
                             };
-                        }
-                        void flightOff() {
-                            //noinspection DirectAndroidLog
-                            Log.d("tag", "legacy");
                         }
                         String helper(Throwable error) { return Log.getStackTraceString(error); }
                     }
