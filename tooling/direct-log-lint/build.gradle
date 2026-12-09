@@ -1,10 +1,10 @@
 // Copyright (c) Microsoft Corporation. All rights reserved. Licensed under the MIT License.
 plugins {
-    id 'org.jetbrains.kotlin.jvm' version '2.0.21'
+    id 'org.jetbrains.kotlin.jvm'
 }
 
+repositories.clear()
 repositories {
-    google()
     maven {
         url 'https://identitydivision.pkgs.visualstudio.com/_packaging/NewAndroid/maven/v1'
         credentials {
@@ -15,10 +15,10 @@ repositories {
 }
 
 dependencies {
-    compileOnly 'com.android.tools.lint:lint-api:31.10.0'
-    testImplementation 'com.android.tools.lint:lint-tests:31.10.0'
-    testImplementation 'com.android.tools.lint:lint:31.10.0'
-    testImplementation 'junit:junit:4.13.2'
+    compileOnly "com.android.tools.lint:lint-api:${rootProject.ext.lintVersion}"
+    testImplementation "com.android.tools.lint:lint-tests:${rootProject.ext.lintVersion}"
+    testImplementation "com.android.tools.lint:lint:${rootProject.ext.lintVersion}"
+    testImplementation "junit:junit:${rootProject.ext.junitVersion}"
 }
 
 jar {

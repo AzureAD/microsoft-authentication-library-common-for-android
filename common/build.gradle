@@ -13,7 +13,6 @@ plugins {
 }
 
 apply from: '../versioning/version_tasks.gradle'
-apply from: '../tooling/direct-log-lint.gradle'
 
 buildSystem {
     desugar = false
@@ -236,6 +235,9 @@ android {
 dependencies {
     implementation "androidx.webkit:webkit:$rootProject.ext.webkitVersion"
     testImplementation project(path: ':testutils')
+    if (rootProject.findProject(':direct-log-lint') != null) {
+        lintChecks project(':direct-log-lint')
+    }
 
     localApi(project(":common4j")) {
         transitive = false

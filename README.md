@@ -16,8 +16,8 @@ Direct `android.util.Log` emissions in Common's production sources are checked b
 `DirectAndroidLog`. Tests and test-support modules retain direct Logcat logging.
 Document any necessary Logcat sink exemption at the suppression site. Existing
 flight-off branches retain their direct calls until `UseCommonLogger` is retired.
-Run the detector's independent tests with `.\gradlew.bat -p .\tooling\direct-log-lint test`
-on Windows, or `./gradlew -p ./tooling/direct-log-lint test` on macOS/Linux.
+Run the detector's tests with `.\gradlew.bat :direct-log-lint:test`
+on Windows, or `./gradlew :direct-log-lint:test` on macOS/Linux.
 `UseCommonLogger` defaults to off; app processes without an initialized Common
 flight manager continue using the legacy path.
 
