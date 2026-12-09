@@ -58,9 +58,6 @@ import com.microsoft.identity.common.java.exception.ClientException;
 import com.microsoft.identity.common.java.exception.ErrorStrings;
 import com.microsoft.identity.common.java.exception.ServiceException;
 import com.microsoft.identity.common.java.exception.TerminalException;
-import com.microsoft.identity.common.java.flighting.CommonFlight;
-import com.microsoft.identity.common.java.flighting.CommonFlightsManager;
-import com.microsoft.identity.common.java.logging.Logger;
 import com.microsoft.identity.common.java.providers.oauth2.AuthorizationResult;
 import com.microsoft.identity.common.java.providers.oauth2.TokenResult;
 import com.microsoft.identity.common.java.request.SdkType;
@@ -98,15 +95,6 @@ import java.util.function.Consumer;
 public class CommandDispatcherTest {
 
     private static final String TAG = "CommandDispatcherTest";
-
-    private static void logDebug(final String message) {
-        if (CommonFlightsManager.INSTANCE.getFlightsProvider().isFlightEnabled(CommonFlight.USE_COMMON_LOGGER)) {
-            Logger.verbose(TAG, message);
-        } else {
-            //noinspection DirectAndroidLog
-            Log.d(TAG, message);
-        }
-    }
 
     private static final AtomicInteger INTEGER = new AtomicInteger(1);
     private static final String TEST_RESULT_STR = "test_result_str";
@@ -912,7 +900,7 @@ public class CommandDispatcherTest {
      */
     @Test
     public void testTimeoutClassification_ThreadPoolSaturated() throws Exception {
-        logDebug("testTimeoutClassification_ThreadPoolSaturated: Starting test");
+        Log.d(TAG, "testTimeoutClassification_ThreadPoolSaturated: Starting test");
         final int POOL_SIZE = CommandDispatcher.SILENT_REQUEST_THREAD_POOL_SIZE;
         final CountDownLatch tasksStarted = new CountDownLatch(POOL_SIZE);
         final CountDownLatch releaseBlockingTasks = new CountDownLatch(1);
@@ -920,7 +908,7 @@ public class CommandDispatcherTest {
 
         try {
             // Fill the thread pool with blocking tasks
-            logDebug("testTimeoutClassification_ThreadPoolSaturated: Filling thread pool with " + POOL_SIZE + " blocking tasks");
+            Log.d(TAG, "testTimeoutClassification_ThreadPoolSaturated: Filling thread pool with " + POOL_SIZE + " blocking tasks");
             for (int i = 0; i < POOL_SIZE; i++) {
                 BlockingTestCommand blockingCommand = new BlockingTestCommand(
                     getEmptyTestParams(),
@@ -935,7 +923,7 @@ public class CommandDispatcherTest {
             // Wait for all blocking tasks to start (threads are now busy)
             Assert.assertTrue("All blocking tasks should start",
                 tasksStarted.await(10, TimeUnit.SECONDS));
-            logDebug("testTimeoutClassification_ThreadPoolSaturated: All blocking tasks started, pool is saturated");
+            Log.d(TAG, "testTimeoutClassification_ThreadPoolSaturated: All blocking tasks started, pool is saturated");
 
             // Small delay to ensure tasks are fully blocking
             Thread.sleep(TASK_STABILIZATION_DELAY_MS);
@@ -949,7 +937,7 @@ public class CommandDispatcherTest {
                 Assert.fail("Expected ClientException with TIMED_OUT_THREAD_POOL_SATURATED");
             } catch (ClientException e) {
                 // Verify timeout classified as thread pool saturated
-                logDebug("testTimeoutClassification_ThreadPoolSaturated: Caught expected exception with error code: " + e.getErrorCode());
+                Log.d(TAG, "testTimeoutClassification_ThreadPoolSaturated: Caught expected exception with error code: " + e.getErrorCode());
                 Assert.assertEquals("Expected TIMED_OUT_THREAD_POOL_SATURATED but got " + e.getErrorCode(),
                     ClientException.TIMED_OUT_THREAD_POOL_SATURATED, e.getErrorCode());
                 Assert.assertTrue("Message should mention thread pool saturated",
@@ -958,13 +946,13 @@ public class CommandDispatcherTest {
             }
         } finally {
             // Release blocking tasks
-            logDebug("testTimeoutClassification_ThreadPoolSaturated: Releasing blocking tasks");
+            Log.d(TAG, "testTimeoutClassification_ThreadPoolSaturated: Releasing blocking tasks");
             releaseBlockingTasks.countDown();
 
             // Wait for all blocking tasks to complete (not just sleep)
             Assert.assertTrue("All blocking tasks should complete",
                 tasksCompleted.await(10, TimeUnit.SECONDS));
-            logDebug("testTimeoutClassification_ThreadPoolSaturated: All blocking tasks completed, test finished");
+            Log.d(TAG, "testTimeoutClassification_ThreadPoolSaturated: All blocking tasks completed, test finished");
         }
     }
 
@@ -985,7 +973,7 @@ public class CommandDispatcherTest {
      */
     @Test
     public void testTimeoutClassification_SlowExecution() throws Exception {
-        logDebug("testTimeoutClassification_SlowExecution: Starting test with execution duration " + SLOW_EXECUTION_DURATION_MS + "ms");
+        Log.d(TAG, "testTimeoutClassification_SlowExecution: Starting test with execution duration " + SLOW_EXECUTION_DURATION_MS + "ms");
         // Create command that executes slowly (SLOW_EXECUTION_DURATION_MS > 30 second timeout)
         SilentTokenCommandParameters params = createTestSilentTokenParams();
         SilentTokenCommand slowCommand = createSlowExecutionSilentTokenCommand(params, SLOW_EXECUTION_DURATION_MS);
@@ -995,7 +983,7 @@ public class CommandDispatcherTest {
             Assert.fail("Expected ClientException with TIMED_OUT_EXECUTION");
         } catch (ClientException e) {
             // Verify timeout classified as slow execution
-            logDebug("testTimeoutClassification_SlowExecution: Caught expected exception with error code: " + e.getErrorCode());
+            Log.d(TAG, "testTimeoutClassification_SlowExecution: Caught expected exception with error code: " + e.getErrorCode());
             Assert.assertEquals("Expected TIMED_OUT_EXECUTION error code",
                 ClientException.TIMED_OUT_EXECUTION, e.getErrorCode());
             Assert.assertTrue("Message should mention slow execution",

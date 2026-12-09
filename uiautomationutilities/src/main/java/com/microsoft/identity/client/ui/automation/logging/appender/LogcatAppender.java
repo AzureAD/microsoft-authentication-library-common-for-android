@@ -22,7 +22,6 @@
 //  THE SOFTWARE.
 package com.microsoft.identity.client.ui.automation.logging.appender;
 
-import android.annotation.SuppressLint;
 import android.util.Log;
 
 import com.microsoft.identity.client.ui.automation.logging.LogLevel;
@@ -33,8 +32,6 @@ import com.microsoft.identity.client.ui.automation.logging.LogLevel;
 public class LogcatAppender implements IAppender {
 
     @Override
-    // This appender is the automation logger's Logcat sink.
-    @SuppressLint("DirectAndroidLog")
     public void append(LogLevel logLevel, String tag, String message, Throwable throwable) {
         switch (logLevel) {
             case VERBOSE:

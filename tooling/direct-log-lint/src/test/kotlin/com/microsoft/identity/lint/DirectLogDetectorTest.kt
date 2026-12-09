@@ -22,9 +22,17 @@
 // THE SOFTWARE.
 package com.microsoft.identity.lint
 
+import com.android.tools.lint.checks.infrastructure.TestFiles.gradle
 import com.android.tools.lint.checks.infrastructure.TestFiles.java
 import com.android.tools.lint.checks.infrastructure.TestFiles.kotlin
+import com.android.tools.lint.checks.infrastructure.TestFiles.manifest
+import com.android.tools.lint.checks.infrastructure.TestFiles.xml
 import com.android.tools.lint.checks.infrastructure.TestLintTask.lint
+import com.android.tools.lint.client.api.LintDriver
+import com.android.tools.lint.client.api.LintListener
+import com.android.tools.lint.detector.api.Context
+import com.android.tools.lint.detector.api.JavaContext
+import com.android.tools.lint.detector.api.Project
 import org.junit.Test
 
 class DirectLogDetectorTest {
@@ -39,14 +47,14 @@ class DirectLogDetectorTest {
             public static String getStackTraceString(Throwable t) { return ""; }
         }
         """
-    ).indented()
+    ).indented().to("src/main/java/android/util/Log.java")
 
     private val suppressLint = java(
         """
         package android.annotation;
         public @interface SuppressLint { String[] value(); }
         """
-    ).indented()
+    ).indented().to("src/main/java/android/annotation/SuppressLint.java")
 
     @Test
     fun detectsQualifiedStaticAndAliasedEmissions() {
@@ -64,7 +72,7 @@ class DirectLogDetectorTest {
                         }
                     }
                     """
-                ).indented(),
+                ).indented().to("src/main/java/test/JavaUse.java"),
                 kotlin(
                     """
                     package test
@@ -77,7 +85,7 @@ class DirectLogDetectorTest {
                         }
                     }
                     """
-                ).indented()
+                ).indented().to("src/main/java/test/KotlinUse.kt")
             )
             .issues(DirectLogDetector.ISSUE)
             .allowMissingSdk()
@@ -86,7 +94,7 @@ class DirectLogDetectorTest {
     }
 
     @Test
-    fun allowsDocumentedSinksMarkerFlightOffAndStackTraceHelper() {
+    fun allowsDocumentedSinkFlightOffAndStackTraceHelper() {
         lint()
             .files(
                 androidLog,
@@ -103,8 +111,6 @@ class DirectLogDetectorTest {
                                 public void run() { Log.e("tag", "message"); }
                             };
                         }
-                        @SuppressLint("DirectAndroidLog")
-                        void automationBootstrap() { Log.i("tag", "Adding AutomationLoggingRule"); }
                         void flightOff() {
                             //noinspection DirectAndroidLog
                             Log.d("tag", "legacy");
@@ -112,23 +118,7 @@ class DirectLogDetectorTest {
                         String helper(Throwable error) { return Log.getStackTraceString(error); }
                     }
                     """
-                ).indented(),
-                kotlin(
-                    """
-                    package test
-                    import android.annotation.SuppressLint
-                    import android.util.Log
-                    class Marker {
-                        fun emit() {
-                            // CI reads the marker directly from Logcat.
-                            //noinspection DirectAndroidLog
-                            Log.w("tag", "FLAKY_TEST_PASSED_AFTER_RETRY:")
-                        }
-                        @SuppressLint("DirectAndroidLog")
-                        fun failureSink() { Log.e("tag", "failure") }
-                    }
-                    """
-                ).indented()
+                ).indented().to("src/main/java/test/Sinks.java")
             )
             .issues(DirectLogDetector.ISSUE)
             .allowMissingSdk()
@@ -157,11 +147,85 @@ class DirectLogDetectorTest {
                         static void e(String tag, String message) {}
                     }
                     """
-                ).indented()
+                ).indented().to("src/main/java/test/Scope.java")
             )
             .issues(DirectLogDetector.ISSUE)
             .allowMissingSdk()
             .run()
             .expectErrorCount(1)
+    }
+
+    @Test
+    fun reportsMainButAllowsJavaAndKotlinTestSources() {
+        lint()
+            .files(
+                gradle(
+                    "build.gradle",
+                    """
+                    apply plugin: 'com.android.library'
+                    android {
+                        compileSdkVersion 36
+                        flavorDimensions "mode"
+                        productFlavors {
+                            local { dimension "mode" }
+                        }
+                    }
+                    """
+                ).indented(),
+                manifest().minSdk(24),
+                androidLog,
+                java(
+                    """
+                    package test;
+                    class Production {
+                        void run() { android.util.Log.e("tag", "production"); }
+                    }
+                    """
+                ).indented().to("src/main/java/test/Production.java"),
+                java(
+                    """
+                    package test;
+                    class FlavoredProduction {
+                        void run() { android.util.Log.e("tag", "flavor"); }
+                    }
+                    """
+                ).indented().to("src/local/java/test/FlavoredProduction.java"),
+                java(
+                    """
+                    package test;
+                    class JavaTest {
+                        void run() { android.util.Log.e("tag", "test"); }
+                    }
+                    """
+                ).indented().to("src/test/java/test/JavaTest.java"),
+                kotlin(
+                    """
+                    package test
+                    class KotlinTest {
+                        fun run() { android.util.Log.e("tag", "test") }
+                    }
+                    """
+                ).indented().to("src/androidTest/java/test/KotlinTest.kt")
+            )
+            .overrideConfig(xml("lint.xml", """<lint><issue id="DirectAndroidLog" tests="true" /></lint>"""))
+            // The lint test harness does not classify these fixture roots like the Android Gradle model.
+            .listener(object : LintListener {
+                override fun update(
+                    driver: LintDriver,
+                    type: LintListener.EventType,
+                    project: Project?,
+                    context: Context?
+                ) {
+                    if (type == LintListener.EventType.SCANNING_FILE && context is JavaContext) {
+                        val path = context.file.path.replace('\\', '/')
+                        context.isTestSource = path.contains("/src/test/") || path.contains("/src/androidTest/")
+                    }
+                }
+            })
+            .issues(DirectLogDetector.ISSUE)
+            .variant("localDebug")
+            .allowMissingSdk()
+            .run()
+            .expectErrorCount(2)
     }
 }

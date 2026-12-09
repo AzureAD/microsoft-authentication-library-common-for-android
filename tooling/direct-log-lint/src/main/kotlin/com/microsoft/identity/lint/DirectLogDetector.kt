@@ -40,8 +40,10 @@ class DirectLogDetector : Detector(), Detector.UastScanner {
     override fun getApplicableUastTypes(): List<Class<out UElement>> =
         listOf(UCallExpression::class.java)
 
-    override fun createUastHandler(context: JavaContext): UElementHandler =
-        object : UElementHandler() {
+    override fun createUastHandler(context: JavaContext): UElementHandler? {
+        if (context.isTestSource) return null
+
+        return object : UElementHandler() {
             override fun visitCallExpression(node: UCallExpression) {
                 val method = node.resolve() ?: return
                 if (method.containingClass?.qualifiedName == "android.util.Log" &&
@@ -53,8 +55,9 @@ class DirectLogDetector : Detector(), Detector.UastScanner {
                         context.getLocation(node),
                         "Use the appropriate Logger instead of emitting directly to android.util.Log."
                     )
-                }
+    }
             }
+                }
         }
 
     companion object {

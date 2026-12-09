@@ -22,7 +22,6 @@
 //  THE SOFTWARE.
 package com.microsoft.identity.client.ui.automation.rules;
 
-import android.annotation.SuppressLint;
 import android.util.Log;
 
 import androidx.annotation.Nullable;
@@ -65,8 +64,6 @@ public class RulesHelper {
      * @param timeout the timeout of the test
      * @return a {@link RuleChain} object
      */
-    // The automation logger's appender is registered only when the rule is evaluated.
-    @SuppressLint("DirectAndroidLog")
     public static RuleChain getPrimaryRules(@Nullable final ITestBroker broker, Timeout timeout) {
         Log.i(TAG, "Adding AutomationLoggingRule");
         RuleChain ruleChain = RuleChain.outerRule(new AutomationLoggingRule());

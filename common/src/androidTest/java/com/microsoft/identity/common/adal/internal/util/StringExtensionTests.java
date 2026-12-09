@@ -27,9 +27,6 @@ import android.util.Log;
 import androidx.test.ext.junit.runners.AndroidJUnit4;
 
 import com.microsoft.identity.common.adal.internal.AndroidTestHelper;
-import com.microsoft.identity.common.java.flighting.CommonFlight;
-import com.microsoft.identity.common.java.flighting.CommonFlightsManager;
-import com.microsoft.identity.common.java.logging.Logger;
 
 import junit.framework.Assert;
 
@@ -100,13 +97,7 @@ public class StringExtensionTests extends AndroidTestHelper {
             assertEquals(longString, decodeResult);
 
         } catch (UnsupportedEncodingException ueex) {
-            if (CommonFlightsManager.INSTANCE.getFlightsProvider().isFlightEnabled(CommonFlight.USE_COMMON_LOGGER)) {
-                Logger.error(getClass().getName(), "Unexpected encoding exception.", null);
-                Logger.errorPII(getClass().getName(), ueex.getMessage(), null);
-            } else {
-                //noinspection DirectAndroidLog
-                Log.e(getClass().getName(), ueex.getMessage());
-            }
+            Log.e(getClass().getName(), ueex.getMessage());
             Assert.fail("Did not expect exception");
         }
     }

@@ -23,10 +23,6 @@
 package com.microsoft.identity.internal.testutils.rules
 
 import android.util.Log
-import com.microsoft.identity.common.java.flighting.CommonFlight
-import com.microsoft.identity.common.java.flighting.CommonFlightsManager
-import com.microsoft.identity.common.java.logging.Logger
-import com.microsoft.identity.common.java.util.ThrowableUtil
 import com.microsoft.identity.internal.testutils.annotations.RetryFlakyTest
 import org.junit.AssumptionViolatedException
 import org.junit.rules.TestRule
@@ -93,8 +89,6 @@ class FlakyTestRetryRule : TestRule {
                             // flakiness discoverable rather than buried, emit a distinctive WARN
                             // marker ([FLAKY_PASS_MARKER]) that CI log scanning / dashboards can grep
                             // for to surface tests that are still flaking.
-                            // CI scans Logcat directly for this marker in both flight states.
-                            //noinspection DirectAndroidLog
                             Log.w(
                                 TAG,
                                 "$FLAKY_PASS_MARKER ${description.className}#${description.methodName} " +
@@ -107,43 +101,20 @@ class FlakyTestRetryRule : TestRule {
                         throw assumptionViolated
                     } catch (error: Throwable) {
                         lastError = error
-                        if (CommonFlightsManager.getFlightsProvider().isFlightEnabled(CommonFlight.USE_COMMON_LOGGER)) {
-                            Logger.warn(
-                                TAG,
-                                "${description.methodName}: attempt $attempt of $totalAttempts failed " +
-                                    "with ${error.javaClass.simpleName}"
-                            )
-                            Logger.warnPII(
-                                TAG,
-                                ThrowableUtil.getStackTraceAsString(error)
-                            )
-                        } else {
-                            //noinspection DirectAndroidLog
-                            Log.w(
-                                TAG,
-                                "${description.methodName}: attempt $attempt of $totalAttempts failed " +
-                                    "with ${error.javaClass.simpleName}",
-                                error
-                            )
-                        }
+                        Log.w(
+                            TAG,
+                            "${description.methodName}: attempt $attempt of $totalAttempts failed " +
+                                "with ${error.javaClass.simpleName}",
+                            error
+                        )
                     }
                 }
 
-                if (CommonFlightsManager.getFlightsProvider().isFlightEnabled(CommonFlight.USE_COMMON_LOGGER)) {
-                    Logger.error(
-                        TAG,
-                        "${description.methodName}: giving up after $totalAttempts attempt(s); " +
-                            "all attempts failed",
-                        null
-                    )
-                } else {
-                    //noinspection DirectAndroidLog
-                    Log.e(
-                        TAG,
-                        "${description.methodName}: giving up after $totalAttempts attempt(s); " +
-                            "all attempts failed"
-                    )
-                }
+                Log.e(
+                    TAG,
+                    "${description.methodName}: giving up after $totalAttempts attempt(s); " +
+                        "all attempts failed"
+                )
                 // Re-throw the last failure so the test is reported as failed.
                 throw lastError ?: AssertionError(
                     "${description.methodName} failed after $totalAttempts attempt(s)"
