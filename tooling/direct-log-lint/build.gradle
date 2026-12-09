@@ -1,0 +1,29 @@
+// Copyright (c) Microsoft Corporation. All rights reserved. Licensed under the MIT License.
+plugins {
+    id 'org.jetbrains.kotlin.jvm' version '2.0.21'
+}
+
+repositories {
+    google()
+    maven {
+        url 'https://identitydivision.pkgs.visualstudio.com/_packaging/NewAndroid/maven/v1'
+        credentials {
+            username System.getenv('ENV_VSTS_MVN_CRED_USERNAME') ?: providers.gradleProperty('vstsUsername').getOrNull()
+            password System.getenv('ENV_VSTS_MVN_CRED_ACCESSTOKEN') ?: providers.gradleProperty('vstsMavenAccessToken').getOrNull()
+        }
+    }
+}
+
+dependencies {
+    compileOnly 'com.android.tools.lint:lint-api:31.10.0'
+    testImplementation 'com.android.tools.lint:lint-tests:31.10.0'
+    testImplementation 'com.android.tools.lint:lint:31.10.0'
+    testImplementation 'junit:junit:4.13.2'
+}
+
+jar {
+    archiveFileName = 'direct-log-lint.jar'
+    manifest {
+        attributes 'Lint-Registry-v2': 'com.microsoft.identity.lint.DirectLogIssueRegistry'
+    }
+}

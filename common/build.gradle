@@ -13,6 +13,16 @@ plugins {
 }
 
 apply from: '../versioning/version_tasks.gradle'
+apply from: '../tooling/direct-log-lint.gradle'
+
+tasks.matching { it.name == 'lintLocalDebug' }.configureEach {
+    if (rootProject.findProject(':testutils') != null) {
+        dependsOn ':testutils:lintDebug'
+    }
+    if (rootProject.findProject(':uiautomationutilities') != null) {
+        dependsOn ':uiautomationutilities:lintDebug'
+    }
+}
 
 buildSystem {
     desugar = false
@@ -176,6 +186,7 @@ android {
 
     lintOptions {
         abortOnError true
+        lintConfig file('../tooling/direct-log-lint.xml')
         disable 'MissingPermission'
         disable 'LongLogTag'
         disable 'DefaultLocale'
@@ -235,6 +246,7 @@ android {
 dependencies {
     implementation "androidx.webkit:webkit:$rootProject.ext.webkitVersion"
     testImplementation project(path: ':testutils')
+    testImplementation project(path: ':uiautomationutilities')
 
     localApi(project(":common4j")) {
         transitive = false

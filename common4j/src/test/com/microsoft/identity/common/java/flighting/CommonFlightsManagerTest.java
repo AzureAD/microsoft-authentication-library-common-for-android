@@ -55,6 +55,21 @@ public class CommonFlightsManagerTest {
     }
 
     @Test
+    public void testCommonLoggerFlightDefaultsOffAndCanBeEnabled() {
+        CommonFlightsManager.INSTANCE.resetFlightsManager();
+        Assert.assertFalse(CommonFlightsManager.INSTANCE.getFlightsProvider()
+                .isFlightEnabled(CommonFlight.USE_COMMON_LOGGER));
+
+        final MockFlightsProvider provider = new MockFlightsProvider();
+        provider.addFlight(CommonFlight.USE_COMMON_LOGGER.getKey(), "true");
+        final MockFlightsManager manager = new MockFlightsManager();
+        manager.setMockBrokerFlightsProvider(provider);
+        CommonFlightsManager.INSTANCE.initializeCommonFlightsManager(manager);
+        Assert.assertTrue(CommonFlightsManager.INSTANCE.getFlightsProvider()
+                .isFlightEnabled(CommonFlight.USE_COMMON_LOGGER));
+    }
+
+    @Test
     public void testSilentCallerValidationDefaultsOffButCanBeEnabled() {
         CommonFlightsManager.INSTANCE.resetFlightsManager();
         Assert.assertEquals(Boolean.FALSE, CommonFlight.VALIDATE_SILENT_CALLER.getDefaultValue());

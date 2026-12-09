@@ -1,0 +1,16 @@
+// Copyright (c) Microsoft Corporation. All rights reserved. Licensed under the MIT License.
+pluginManagement {
+    repositories {
+        google()
+        gradlePluginPortal()
+        maven {
+            url 'https://identitydivision.pkgs.visualstudio.com/_packaging/NewAndroid/maven/v1'
+            credentials {
+                username System.getenv('ENV_VSTS_MVN_CRED_USERNAME') ?: providers.gradleProperty('vstsUsername').getOrNull()
+                password System.getenv('ENV_VSTS_MVN_CRED_ACCESSTOKEN') ?: providers.gradleProperty('vstsMavenAccessToken').getOrNull()
+            }
+        }
+    }
+}
+
+rootProject.name = 'direct-log-lint'

@@ -24,6 +24,10 @@ package com.microsoft.identity.client.ui.automation.rules;
 
 import android.util.Log;
 
+import com.microsoft.identity.client.ui.automation.logging.Logger;
+import com.microsoft.identity.common.java.flighting.CommonFlight;
+import com.microsoft.identity.common.java.flighting.CommonFlightsManager;
+
 import org.junit.rules.TestRule;
 import org.junit.runner.Description;
 import org.junit.runners.model.Statement;
@@ -50,7 +54,12 @@ public class UncaughtExceptionHandlerRule implements TestRule {
                     final Thread.UncaughtExceptionHandler handler = new Thread.UncaughtExceptionHandler() {
                         @Override
                         public void uncaughtException(Thread t, Throwable e) {
-                            Log.i(TAG, "Exception caught from " + t.getName());
+                            if (CommonFlightsManager.INSTANCE.getFlightsProvider().isFlightEnabled(CommonFlight.USE_COMMON_LOGGER)) {
+                                Logger.i(TAG, "Exception caught from " + t.getName());
+                            } else {
+                                //noinspection DirectAndroidLog
+                                Log.i(TAG, "Exception caught from " + t.getName());
+                            }
                             e.printStackTrace();
                             caughtThrowables.add(e);
                         }

@@ -27,6 +27,9 @@ import android.util.Log;
 import androidx.annotation.NonNull;
 
 import com.microsoft.identity.common.java.BuildConfig;
+import com.microsoft.identity.common.java.flighting.CommonFlight;
+import com.microsoft.identity.common.java.flighting.CommonFlightsManager;
+import com.microsoft.identity.common.java.logging.Logger;
 
 import org.junit.rules.TestRule;
 import org.junit.runner.Description;
@@ -47,7 +50,12 @@ public class CaptureKustoTestResultRule implements TestRule {
         return new Statement() {
             @Override
             public void evaluate() throws Throwable {
-                Log.i(TAG, "Starting to write test results to file.");
+                if (CommonFlightsManager.INSTANCE.getFlightsProvider().isFlightEnabled(CommonFlight.USE_COMMON_LOGGER)) {
+                    Logger.info(TAG, "Starting to write test results to file.");
+                } else {
+                    //noinspection DirectAndroidLog
+                    Log.i(TAG, "Starting to write test results to file.");
+                }
                 final Timestamp timestamp = new Timestamp(System.currentTimeMillis());
                 final String runnerInstance = "MSAL SlicePipeline Run # " + com.microsoft.identity.internal.testutils.BuildConfig.RUN_ID;
                 final String runnerVersion = "";

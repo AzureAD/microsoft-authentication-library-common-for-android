@@ -5,6 +5,7 @@ plugins {
 }
 
 apply from: '../versioning/version_tasks.gradle'
+apply from: '../tooling/direct-log-lint.gradle'
 
 project.ext.vstsUsername = System.getenv("ENV_VSTS_MVN_CRED_USERNAME") != null ? System.getenv("ENV_VSTS_MVN_CRED_USERNAME") : project.findProperty("vstsUsername")
 project.ext.vstsMavenAccessToken = System.getenv("ENV_VSTS_MVN_CRED_ACCESSTOKEN") != null ? System.getenv("ENV_VSTS_MVN_CRED_ACCESSTOKEN") : project.findProperty("vstsMavenAccessToken")
@@ -63,6 +64,8 @@ android {
         apiVersion = "1.9"
     }
     lintOptions {
+        abortOnError true
+        lintConfig file('../tooling/direct-log-lint.xml')
         disable 'InvalidPackage'
     }
     buildFeatures {

@@ -12,6 +12,17 @@ For agent guidance, prerequisites, and repeatable build/test verification, see
 [AGENTS.md](AGENTS.md). It links the existing domain instructions and CI workflows
 and covers JVM, Android, instrumented, and consumer test layers.
 
+Direct `android.util.Log` emissions are checked by `DirectAndroidLog` in the
+Common, testutils, and UI automation lint tasks, including test sources.
+`common:lintLocalDebug` also runs the other two modules' debug lint tasks when
+they are included in the build. Document any necessary Logcat sink exemption at
+the suppression site. Existing flight-off
+branches retain their direct calls until `UseCommonLogger` is retired. Run the
+detector's independent tests with `.\gradlew.bat -p .\tooling\direct-log-lint test`
+on Windows, or `./gradlew -p ./tooling/direct-log-lint test` on macOS/Linux.
+`UseCommonLogger` defaults to off; app processes without an initialized Common
+flight manager continue using the legacy path.
+
 This project welcomes contributions and suggestions.  Most contributions require you to agree to a
 Contributor License Agreement (CLA) declaring that you have the right to, and actually do, grant us
 the rights to use your contribution. For details, visit https://cla.microsoft.com.

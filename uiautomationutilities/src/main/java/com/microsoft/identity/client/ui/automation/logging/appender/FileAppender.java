@@ -23,6 +23,7 @@
 package com.microsoft.identity.client.ui.automation.logging.appender;
 
 import android.content.Context;
+import android.annotation.SuppressLint;
 import android.util.Log;
 
 import androidx.annotation.NonNull;
@@ -65,6 +66,8 @@ public class FileAppender extends AbstractAppender {
     }
 
     @Override
+    // Reporting a failed sink through that same sink would recurse.
+    @SuppressLint("DirectAndroidLog")
     public void append(final String message) {
         try {
             mBufferedWriter.append(message);
@@ -114,6 +117,8 @@ public class FileAppender extends AbstractAppender {
      * also unregister this appender with the {@link AppenderRegistry} and this appender will no
      * longer be used while writing logs.
      */
+    // The file sink may still be registered if closing it fails.
+    @SuppressLint("DirectAndroidLog")
     public void closeWriter() {
         try {
             mBufferedWriter.close();

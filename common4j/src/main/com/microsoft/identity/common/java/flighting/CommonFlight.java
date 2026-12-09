@@ -38,6 +38,14 @@ import lombok.NonNull;
  */
 public enum CommonFlight implements IFlightConfig {
     /**
+     * Routes direct Android log calls through the Common logging pipeline.
+     */
+    @FlightMeta(
+            owner = "androididentity",
+            type = FlagType.RELEASE)
+    USE_COMMON_LOGGER("UseCommonLogger", false),
+
+    /**
      * Allows registered Island production browser identities to request Browser SSO headers.
      * Disabled by default; the Broker Browser SSO entry point also requires its global SSO flight.
      */

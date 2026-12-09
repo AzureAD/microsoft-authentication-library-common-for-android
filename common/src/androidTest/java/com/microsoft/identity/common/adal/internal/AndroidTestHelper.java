@@ -35,6 +35,9 @@ import androidx.test.platform.app.InstrumentationRegistry;
 
 import com.microsoft.identity.common.adal.internal.net.HttpUrlConnectionFactory;
 import com.microsoft.identity.common.internal.broker.PackageHelper;
+import com.microsoft.identity.common.java.flighting.CommonFlight;
+import com.microsoft.identity.common.java.flighting.CommonFlightsManager;
+import com.microsoft.identity.common.java.logging.Logger;
 
 import junit.framework.Assert;
 
@@ -85,7 +88,12 @@ public class AndroidTestHelper {
         AuthenticationSettings.INSTANCE.setBrokerSignature(mTestTag);
         AuthenticationSettings.INSTANCE
                 .setBrokerPackageName(AuthenticationConstants.Broker.COMPANY_PORTAL_APP_PACKAGE_NAME);
-        Log.d(TAG, "mTestSignature is set");
+        if (CommonFlightsManager.INSTANCE.getFlightsProvider().isFlightEnabled(CommonFlight.USE_COMMON_LOGGER)) {
+            Logger.verbose(TAG, "mTestSignature is set");
+        } else {
+            //noinspection DirectAndroidLog
+            Log.d(TAG, "mTestSignature is set");
+        }
     }
 
     public void tearDown() throws Exception {
