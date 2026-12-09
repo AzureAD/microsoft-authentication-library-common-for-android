@@ -23,6 +23,12 @@ package com.microsoft.identity.common.java.opentelemetry;
 // THE SOFTWARE.
 
 public enum SpanName {
+    /** One app-private storage-key rotation attempt, not a per-record encryption span. */
+    StorageKeyRotation,
+    /** One bounded app-private ciphertext migration batch. */
+    StorageKeyMigration,
+    /** One fenced proof-of-no-references and retired-key cleanup attempt. */
+    StorageKeyRetirement,
     AcquirePrtUsingBrt,
     AcquireTokenInteractive,
     AcquireTokenSilent,
