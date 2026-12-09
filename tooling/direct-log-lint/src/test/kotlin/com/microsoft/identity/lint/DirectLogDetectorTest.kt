@@ -26,6 +26,7 @@ import com.android.tools.lint.checks.infrastructure.TestFiles.gradle
 import com.android.tools.lint.checks.infrastructure.TestFiles.java
 import com.android.tools.lint.checks.infrastructure.TestFiles.kotlin
 import com.android.tools.lint.checks.infrastructure.TestFiles.manifest
+import com.android.tools.lint.checks.infrastructure.TestFiles.source
 import com.android.tools.lint.checks.infrastructure.TestFiles.xml
 import com.android.tools.lint.checks.infrastructure.TestLintTask.lint
 import com.android.tools.lint.client.api.IssueRegistry
@@ -41,7 +42,8 @@ import org.junit.Assert.assertTrue
 import org.junit.Test
 
 class DirectLogDetectorTest {
-    private val androidLog = java(
+    private val androidLog = source(
+        "src/main/java/android/util/Log.java",
         """
         package android.util;
         public class Log {
@@ -52,7 +54,7 @@ class DirectLogDetectorTest {
             public static String getStackTraceString(Throwable t) { return ""; }
         }
         """
-    ).indented().to("src/main/java/android/util/Log.java")
+    ).indented()
 
     private val suppressLint = java(
         """
@@ -267,38 +269,42 @@ class DirectLogDetectorTest {
                 ).indented(),
                 manifest().minSdk(24),
                 androidLog,
-                java(
+                source(
+                    "src/main/java/test/Production.java",
                     """
                     package test;
                     class Production {
                         void run() { android.util.Log.e("tag", "production"); }
                     }
                     """
-                ).indented().to("src/main/java/test/Production.java"),
-                java(
+                ).indented(),
+                source(
+                    "src/local/java/test/FlavoredProduction.java",
                     """
                     package test;
                     class FlavoredProduction {
                         void run() { android.util.Log.e("tag", "flavor"); }
                     }
                     """
-                ).indented().to("src/local/java/test/FlavoredProduction.java"),
-                java(
+                ).indented(),
+                source(
+                    "src/test/java/test/JavaTest.java",
                     """
                     package test;
                     class JavaTest {
                         void run() { android.util.Log.e("tag", "test"); }
                     }
                     """
-                ).indented().to("src/test/java/test/JavaTest.java"),
-                kotlin(
+                ).indented(),
+                source(
+                    "src/androidTest/java/test/KotlinTest.kt",
                     """
                     package test
                     class KotlinTest {
                         fun run() { android.util.Log.e("tag", "test") }
                     }
                     """
-                ).indented().to("src/androidTest/java/test/KotlinTest.kt")
+                ).indented()
             )
             .overrideConfig(xml("lint.xml", """<lint><issue id="DirectAndroidLog" tests="true" /></lint>"""))
             // The lint test harness does not classify these fixture roots like the Android Gradle model.
