@@ -28,11 +28,16 @@ import com.android.tools.lint.checks.infrastructure.TestFiles.kotlin
 import com.android.tools.lint.checks.infrastructure.TestFiles.manifest
 import com.android.tools.lint.checks.infrastructure.TestFiles.xml
 import com.android.tools.lint.checks.infrastructure.TestLintTask.lint
+import com.android.tools.lint.client.api.IssueRegistry
 import com.android.tools.lint.client.api.LintDriver
 import com.android.tools.lint.client.api.LintListener
 import com.android.tools.lint.detector.api.Context
 import com.android.tools.lint.detector.api.JavaContext
 import com.android.tools.lint.detector.api.Project
+import java.util.jar.JarFile
+import org.junit.Assert.assertEquals
+import org.junit.Assert.assertNotNull
+import org.junit.Assert.assertTrue
 import org.junit.Test
 
 class DirectLogDetectorTest {
@@ -55,6 +60,34 @@ class DirectLogDetectorTest {
         public @interface SuppressLint { String[] value(); }
         """
     ).indented().to("src/main/java/android/annotation/SuppressLint.java")
+
+    @Test
+    fun packagedRegistryRegistersDirectLogIssue() {
+        val registry = JarFile(System.getProperty("directLogLintJar")).use { jar ->
+            val registryName = jar.manifest.mainAttributes.getValue("Lint-Registry-v2")
+            assertEquals(DirectLogIssueRegistry::class.java.name, registryName)
+            assertNotNull(jar.getJarEntry(registryName.replace('.', '/') + ".class"))
+            Class.forName(registryName).getDeclaredConstructor().newInstance() as IssueRegistry
+        }
+        assertTrue(registry.issues.contains(DirectLogDetector.ISSUE))
+
+        lint()
+            .files(
+                androidLog,
+                java(
+                    """
+                    package test;
+                    class Production {
+                        void run() { android.util.Log.e("tag", "message"); }
+                    }
+                    """
+                ).indented().to("src/main/java/test/Production.java")
+            )
+            .issues(*registry.issues.toTypedArray())
+            .allowMissingSdk()
+            .run()
+            .expectErrorCount(1)
+    }
 
     @Test
     fun detectsQualifiedStaticAndAliasedEmissions() {

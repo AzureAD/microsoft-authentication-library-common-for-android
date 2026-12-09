@@ -16,3 +16,8 @@ jar {
         attributes 'Lint-Registry-v2': 'com.microsoft.identity.lint.DirectLogIssueRegistry'
     }
 }
+
+test {
+    dependsOn jar
+    systemProperty 'directLogLintJar', jar.archiveFile.get().asFile.absolutePath
+}
