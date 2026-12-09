@@ -48,6 +48,7 @@ import org.junit.runners.JUnit4;
 import org.mockito.Mockito;
 
 import java.io.ByteArrayInputStream;
+import java.net.HttpURLConnection;
 import java.net.URL;
 import java.nio.charset.StandardCharsets;
 import java.util.Collections;
@@ -235,6 +236,33 @@ public class MicrosoftStsOAuth2StrategyTest {
     }
 
     @Test
+    public void cloudEndpoint_preseededAuthority_discoversMissingResponseHost() throws Exception {
+        AzureActiveDirectory.putCloud(ORIGINAL_HOST, new AzureActiveDirectoryCloud(
+                ORIGINAL_HOST, ORIGINAL_HOST, Collections.singletonList(ORIGINAL_HOST)));
+        final HttpsURLConnection discovery = enqueueCloudDiscoveryResponse(OTHER_HOST);
+
+        assertCloudEndpointAccepted(OTHER_HOST);
+        Mockito.verify(discovery).setRequestMethod("GET");
+    }
+
+    @Test
+    public void cloudEndpoint_discoveryHttpError_reportsMetadataUnavailable() throws Exception {
+        final HttpsURLConnection discovery = enqueueCloudDiscoveryHttpError();
+        final HttpsURLConnection retry = enqueueCloudDiscoveryHttpError();
+        final TestMicrosoftStsOAuth2Strategy strategy = createCloudEndpointStrategy(true);
+
+        final ClientException exception = Assert.assertThrows(ClientException.class,
+                () -> strategy.createTokenRequest(createCloudEndpointRequest(false),
+                        createCloudEndpointResponse(OTHER_HOST),
+                        new BearerAuthenticationSchemeInternal()));
+        Assert.assertEquals(ClientException.IO_ERROR, exception.getErrorCode());
+        Assert.assertEquals(ORIGINAL_ENDPOINT, strategy.getTokenEndpoint());
+        Assert.assertEquals(0, HttpUrlConnectionFactory.getMockedConnectionCountInQueue());
+        Mockito.verify(discovery).setRequestMethod("GET");
+        Mockito.verify(retry).setRequestMethod("GET");
+    }
+
+    @Test
     public void cloudEndpoint_requestAware_defaultOn_works() throws Exception {
         final TestMicrosoftStsOAuth2Strategy strategy = createCloudEndpointStrategy(false);
         strategy.createTokenRequest(createCloudEndpointRequest(true),
@@ -339,6 +367,14 @@ public class MicrosoftStsOAuth2StrategyTest {
         Mockito.when(connection.getResponseCode()).thenReturn(200);
         Mockito.when(connection.getInputStream()).thenReturn(
                 new ByteArrayInputStream(metadata.getBytes(StandardCharsets.UTF_8)));
+        HttpUrlConnectionFactory.addMockedConnection(connection);
+        return connection;
+    }
+
+    private HttpsURLConnection enqueueCloudDiscoveryHttpError() throws Exception {
+        final HttpsURLConnection connection = Mockito.mock(HttpsURLConnection.class);
+        Mockito.when(connection.getResponseCode()).thenReturn(HttpURLConnection.HTTP_UNAVAILABLE);
+        Mockito.when(connection.getErrorStream()).thenReturn(new ByteArrayInputStream(new byte[0]));
         HttpUrlConnectionFactory.addMockedConnection(connection);
         return connection;
     }

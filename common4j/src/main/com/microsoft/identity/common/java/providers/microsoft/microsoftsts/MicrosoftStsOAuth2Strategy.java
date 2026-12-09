@@ -692,7 +692,10 @@ public class MicrosoftStsOAuth2Strategy
                 AzureActiveDirectory.getAzureActiveDirectoryCloudFromHostName(cloudHost);
         if (cloud == null || !cloud.isValidated()) {
             try {
-                AzureActiveDirectory.ensureCloudDiscoveryForAuthority(mConfig.getAuthorityUrl());
+                if (!AzureActiveDirectory.discoverCloudMetadataForAuthority(mConfig.getAuthorityUrl())) {
+                    throw new ClientException(ClientException.IO_ERROR,
+                            "Cloud metadata discovery failed.");
+                }
             } catch (final ClientException e) {
                 SpanExtension.recordOutcome(SpanExtension.current(),
                         "CloudEndpointSelection", "metadata_unavailable");
