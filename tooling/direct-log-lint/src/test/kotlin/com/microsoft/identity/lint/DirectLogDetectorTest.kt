@@ -94,6 +94,70 @@ class DirectLogDetectorTest {
     }
 
     @Test
+    fun detectsJavaAndKotlinCallableReferences() {
+        lint()
+            .files(
+                androidLog,
+                java(
+                    """
+                    package test;
+                    import android.util.Log;
+                    import java.util.function.BiFunction;
+                    class JavaReferences {
+                        BiFunction<String, String, Integer> imported = Log::e;
+                        BiFunction<String, String, Integer> qualified = android.util.Log::d;
+                    }
+                    """
+                ).indented().to("src/main/java/test/JavaReferences.java"),
+                kotlin(
+                    """
+                    package test
+                    import android.util.Log as AndroidLog
+                    class KotlinReferences {
+                        val imported: (String, String) -> Int = AndroidLog::e
+                        val qualified: (String, String) -> Int = android.util.Log::d
+                    }
+                    """
+                ).indented().to("src/main/java/test/KotlinReferences.kt")
+            )
+            .issues(DirectLogDetector.ISSUE)
+            .allowMissingSdk()
+            .run()
+            .expectErrorCount(4)
+    }
+
+    @Test
+    fun allowsNonEmissionAndSuppressedCallableReferences() {
+        lint()
+            .files(
+                androidLog,
+                suppressLint,
+                java(
+                    """
+                    package test;
+                    import android.annotation.SuppressLint;
+                    import android.util.Log;
+                    import java.util.function.BiFunction;
+                    import java.util.function.Function;
+                    class SafeReferences {
+                        Function<Throwable, String> helper = Log::getStackTraceString;
+                        BiFunction<String, String, Integer> other = OtherLog::e;
+                        @SuppressLint("DirectAndroidLog")
+                        BiFunction<String, String, Integer> sink = Log::e;
+                    }
+                    class OtherLog {
+                        static int e(String tag, String message) { return 0; }
+                    }
+                    """
+                ).indented().to("src/main/java/test/SafeReferences.java")
+            )
+            .issues(DirectLogDetector.ISSUE)
+            .allowMissingSdk()
+            .run()
+            .expectClean()
+    }
+
+    @Test
     fun allowsDocumentedSinkAndStackTraceHelper() {
         lint()
             .files(

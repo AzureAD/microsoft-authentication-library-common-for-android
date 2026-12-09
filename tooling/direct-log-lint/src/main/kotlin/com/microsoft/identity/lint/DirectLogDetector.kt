@@ -30,7 +30,9 @@ import com.android.tools.lint.detector.api.JavaContext
 import com.android.tools.lint.detector.api.Scope
 import com.android.tools.lint.detector.api.Severity
 import com.android.tools.lint.client.api.UElementHandler
+import com.intellij.psi.PsiMethod
 import org.jetbrains.uast.UCallExpression
+import org.jetbrains.uast.UCallableReferenceExpression
 import org.jetbrains.uast.UElement
 
 /**
@@ -38,14 +40,22 @@ import org.jetbrains.uast.UElement
  */
 class DirectLogDetector : Detector(), Detector.UastScanner {
     override fun getApplicableUastTypes(): List<Class<out UElement>> =
-        listOf(UCallExpression::class.java)
+        listOf(UCallExpression::class.java, UCallableReferenceExpression::class.java)
 
     override fun createUastHandler(context: JavaContext): UElementHandler? {
         if (context.isTestSource) return null
 
         return object : UElementHandler() {
             override fun visitCallExpression(node: UCallExpression) {
-                val method = node.resolve() ?: return
+                reportIfDirectLog(node, node.resolve())
+            }
+
+            override fun visitCallableReferenceExpression(node: UCallableReferenceExpression) {
+                reportIfDirectLog(node, node.resolve() as? PsiMethod)
+            }
+
+            private fun reportIfDirectLog(node: UElement, method: PsiMethod?) {
+                if (method == null) return
                 if (method.containingClass?.qualifiedName == "android.util.Log" &&
                     method.name in EMISSION_METHODS
                 ) {
@@ -55,10 +65,10 @@ class DirectLogDetector : Detector(), Detector.UastScanner {
                         context.getLocation(node),
                         "Use the appropriate Logger instead of emitting directly to android.util.Log."
                     )
-    }
-            }
                 }
+            }
         }
+    }
 
     companion object {
         private val EMISSION_METHODS = setOf("v", "d", "i", "w", "e", "wtf", "println")
