@@ -35,10 +35,15 @@ import com.microsoft.identity.common.java.flighting.CommonFlightsManager;
 import com.microsoft.identity.common.java.flighting.MockFlightsManager;
 import com.microsoft.identity.common.java.flighting.MockFlightsProvider;
 import com.microsoft.identity.common.java.net.HttpUrlConnectionFactory;
+import com.microsoft.identity.common.java.opentelemetry.AttributeName;
+import com.microsoft.identity.common.java.opentelemetry.SpanExtension;
 import com.microsoft.identity.common.java.providers.microsoft.MicrosoftAuthorizationResponse;
 import com.microsoft.identity.common.java.providers.microsoft.azureactivedirectory.AzureActiveDirectory;
 import com.microsoft.identity.common.java.providers.microsoft.azureactivedirectory.AzureActiveDirectoryCloud;
 import com.microsoft.identity.common.java.util.ObjectMapper;
+import io.opentelemetry.api.common.Attributes;
+import io.opentelemetry.api.trace.Span;
+import io.opentelemetry.context.Scope;
 import org.junit.After;
 import org.junit.Assert;
 import org.junit.Before;
@@ -188,13 +193,21 @@ public class MicrosoftStsOAuth2StrategyTest {
     @Test
     public void cloudEndpoint_otherHost_flightOn_rejectedBeforeMutation() throws Exception {
         setCloudEndpointValidationEnabled(true);
-        assertCloudEndpointRejectedAfterDiscovery();
+        final Span span = Mockito.mock(Span.class, Mockito.CALLS_REAL_METHODS);
+        try (final Scope scope = SpanExtension.makeCurrentSpan(span)) {
+            assertCloudEndpointRejectedAfterDiscovery();
+        }
+        Mockito.verify(span).addEvent("CloudEndpointSelection", cloudOutcome("rejected"));
     }
 
     @Test
     public void cloudEndpoint_validatedHost_flightOn_works() throws Exception {
         setCloudEndpointValidationEnabled(true);
-        assertCloudEndpointAccepted(VALIDATED_HOST);
+        final Span span = Mockito.mock(Span.class, Mockito.CALLS_REAL_METHODS);
+        try (final Scope scope = SpanExtension.makeCurrentSpan(span)) {
+            assertCloudEndpointAccepted(VALIDATED_HOST);
+        }
+        Mockito.verify(span).addEvent("CloudEndpointSelection", cloudOutcome("allowed"));
     }
 
     @Test
@@ -251,13 +264,18 @@ public class MicrosoftStsOAuth2StrategyTest {
         final HttpsURLConnection retry = enqueueCloudDiscoveryHttpError();
         final TestMicrosoftStsOAuth2Strategy strategy = createCloudEndpointStrategy(true);
 
-        final ClientException exception = Assert.assertThrows(ClientException.class,
-                () -> strategy.createTokenRequest(createCloudEndpointRequest(false),
-                        createCloudEndpointResponse(OTHER_HOST),
-                        new BearerAuthenticationSchemeInternal()));
+        final Span span = Mockito.mock(Span.class, Mockito.CALLS_REAL_METHODS);
+        final ClientException exception;
+        try (final Scope scope = SpanExtension.makeCurrentSpan(span)) {
+            exception = Assert.assertThrows(ClientException.class,
+                    () -> strategy.createTokenRequest(createCloudEndpointRequest(false),
+                            createCloudEndpointResponse(OTHER_HOST),
+                            new BearerAuthenticationSchemeInternal()));
+        }
         Assert.assertEquals(ClientException.IO_ERROR, exception.getErrorCode());
         Assert.assertEquals(ORIGINAL_ENDPOINT, strategy.getTokenEndpoint());
         Assert.assertEquals(0, HttpUrlConnectionFactory.getMockedConnectionCountInQueue());
+        Mockito.verify(span).addEvent("CloudEndpointSelection", cloudOutcome("metadata_unavailable"));
         Mockito.verify(discovery).setRequestMethod("GET");
         Mockito.verify(retry).setRequestMethod("GET");
     }
@@ -384,6 +402,10 @@ public class MicrosoftStsOAuth2StrategyTest {
         AzureActiveDirectory.setEnvironment(Environment.PreProduction);
         AzureActiveDirectory.setEnvironment(Environment.Production);
         HttpUrlConnectionFactory.clearMockedConnectionQueue();
+    }
+
+    private Attributes cloudOutcome(final String outcome) {
+        return Attributes.builder().put(AttributeName.operation_outcome.name(), outcome).build();
     }
 
     private static final class TestMicrosoftStsOAuth2Strategy extends MicrosoftStsOAuth2Strategy {

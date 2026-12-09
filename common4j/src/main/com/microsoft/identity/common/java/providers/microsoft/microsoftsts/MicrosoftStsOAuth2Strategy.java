@@ -681,6 +681,15 @@ public class MicrosoftStsOAuth2Strategy
         }
     }
 
+    /**
+     * Selects a response cloud only after trusted metadata validates its host. The configured
+     * endpoint supplies the tenant path, but its scheme and userinfo must not carry into the
+     * selected token endpoint.
+     *
+     * @param response Authorization response containing the optional cloud host.
+     * @return The validated token endpoint, or the configured endpoint when no host is supplied.
+     * @throws ClientException If discovery fails or the selected endpoint is not trusted.
+     */
     private String getValidatedCloudSpecificTokenEndpoint(
             @NonNull final MicrosoftStsAuthorizationResponse response) throws ClientException {
         final String cloudHost = response.getCloudInstanceHostName();
@@ -727,6 +736,7 @@ public class MicrosoftStsOAuth2Strategy
 
         boolean endpointMatches;
         try {
+            // Reparse the final URL so the network URL parser agrees with the constructed authority.
             final URL parsedEndpoint = new URL(tokenEndpoint);
             endpointMatches = cloudHost.equalsIgnoreCase(parsedEndpoint.getHost())
                     && "https".equalsIgnoreCase(parsedEndpoint.getProtocol())
