@@ -137,13 +137,25 @@ class ProductionLoggingTest {
         assertTrue("Null error was not logged", logged.await(5, TimeUnit.SECONDS))
     }
 
-    private fun failingRefresh(errorMessage: String? = "sensitive-example"): RefreshOnCommand {
+    @Test
+    fun refreshWithoutErrorResponseReturnsVoidResult() {
+        assertNotNull(failingRefresh(errorResponsePresent = false).execute())
+    }
+
+    private fun failingRefresh(
+        errorMessage: String? = "sensitive-example",
+        errorResponsePresent: Boolean = true
+    ): RefreshOnCommand {
         val parameters = mock<SilentTokenCommandParameters>()
         val controller = mock<BaseController>()
         val factory = mock<IControllerFactory>()
-        val error = TokenErrorResponse().apply { setError(errorMessage) }
+        val result = if (errorResponsePresent) {
+            TokenResult(TokenErrorResponse().apply { setError(errorMessage) })
+        } else {
+            TokenResult()
+        }
         whenever(factory.getDefaultController()).thenReturn(controller)
-        whenever(controller.renewAccessToken(parameters)).thenReturn(TokenResult(error))
+        whenever(controller.renewAccessToken(parameters)).thenReturn(result)
         return RefreshOnCommand(parameters, factory, "test")
     }
 }

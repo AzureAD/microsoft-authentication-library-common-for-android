@@ -62,7 +62,9 @@ public class RefreshOnCommand extends BaseCommand<VoidResult>{
 
         if(!result.getSuccess()) {
             Logger.error(TAG, "Token refresh failed.", null);
-            Logger.errorPII(TAG, result.getErrorResponse().getError(), null);
+            if (result.getErrorResponse() != null) {
+                Logger.errorPII(TAG, result.getErrorResponse().getError(), null);
+            }
         }
 
         return new VoidResult();
