@@ -12,12 +12,6 @@ For agent guidance, prerequisites, and repeatable build/test verification, see
 [AGENTS.md](AGENTS.md). It links the existing domain instructions and CI workflows
 and covers JVM, Android, instrumented, and consumer test layers.
 
-Direct `android.util.Log` emissions in Common's production sources are checked by
-`DirectAndroidLog`. Tests and test-support modules retain direct Logcat logging.
-Document any necessary Logcat sink exemption at the suppression site.
-Run the detector's tests with `.\gradlew.bat :direct-log-lint:test`
-on Windows, or `./gradlew :direct-log-lint:test` on macOS/Linux.
-
 This project welcomes contributions and suggestions.  Most contributions require you to agree to a
 Contributor License Agreement (CLA) declaring that you have the right to, and actually do, grant us
 the rights to use your contribution. For details, visit https://cla.microsoft.com.

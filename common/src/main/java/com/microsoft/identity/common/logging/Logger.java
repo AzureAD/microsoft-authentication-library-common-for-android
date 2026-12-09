@@ -22,7 +22,6 @@
 // THE SOFTWARE.
 package com.microsoft.identity.common.logging;
 
-import android.annotation.SuppressLint;
 import android.os.Build;
 import android.util.Log;
 
@@ -112,8 +111,6 @@ public class Logger {
      * There will be a lot of places (adapters) at first, but eventually the number will shrink
      * once we finish each flows e2e.
      * */
-    // This callback is the Common logger's Logcat sink.
-    @SuppressLint("DirectAndroidLog")
     public static void setAndroidLogger(){
         com.microsoft.identity.common.java.logging.Logger.setLogger(
                 ANDROID_LOGCAT_LOGGER_IDENTIFIER,
