@@ -22,8 +22,6 @@
 //  THE SOFTWARE.
 package com.microsoft.identity.common.internal.commands;
 
-import android.util.Log;
-
 import androidx.annotation.NonNull;
 
 import com.microsoft.identity.common.java.controllers.BaseController;
@@ -63,7 +61,10 @@ public class RefreshOnCommand extends BaseCommand<VoidResult>{
         final TokenResult result = controller.renewAccessToken(commandParameters);
 
         if(!result.getSuccess()) {
-            Log.e(TAG, result.getErrorResponse().getError());
+            Logger.error(TAG, "Token refresh failed.", null);
+            if (result.getErrorResponse() != null) {
+                Logger.errorPII(TAG, result.getErrorResponse().getError(), null);
+            }
         }
 
         return new VoidResult();
