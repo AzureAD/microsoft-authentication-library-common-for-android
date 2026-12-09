@@ -319,6 +319,16 @@ class DirectLogDetectorTest {
             .variant("localDebug")
             .allowMissingSdk()
             .run()
-            .expectErrorCount(2)
+            .expect(
+                """
+                src/local/java/test/FlavoredProduction.java:3: Error: Use the appropriate Logger instead of emitting directly to android.util.Log. [DirectAndroidLog]
+                    void run() { android.util.Log.e("tag", "flavor"); }
+                                 ~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~
+                src/main/java/test/Production.java:3: Error: Use the appropriate Logger instead of emitting directly to android.util.Log. [DirectAndroidLog]
+                    void run() { android.util.Log.e("tag", "production"); }
+                                 ~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~
+                2 errors, 0 warnings
+                """
+            )
     }
 }
