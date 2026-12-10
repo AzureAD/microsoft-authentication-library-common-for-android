@@ -27,6 +27,32 @@ package com.microsoft.identity.common.java.opentelemetry;
  * NOTE : Any changes to this enum should also be made in the corresponding enum in Broker.
  */
 public enum AttributeName {
+    /** Storage path: app_private or legacy_account_manager. */
+    account_storage_path,
+    /** Storage role: primary or backup. */
+    account_storage_role,
+    /** Bounded storage operation, never an account or record identifier. */
+    account_storage_operation,
+    /** Whether the selected configuration still writes legacy AccountManager backups. */
+    account_storage_legacy_backup,
+    /** Rotation outcome: completed, deferred or failed. */
+    storage_key_rotation_outcome,
+    /** Bounded maintenance trigger: startup, request_complete or resume. */
+    storage_key_rotation_trigger,
+    /** Active storage-key age in milliseconds, omitted if unknown. */
+    storage_key_age_ms,
+    /** Retained app-private generation count. */
+    storage_key_retained_count,
+    /** Ciphertext records migrated in this batch. */
+    storage_key_migrated_count,
+    /** Replacements skipped because revision/incarnation changed. */
+    storage_key_conflict_count,
+    /** Records that failed cryptographic preparation in this batch. */
+    storage_key_failure_count,
+    /** Records examined in this batch; not an estimate of remaining records. */
+    storage_key_examined_count,
+    /** Retired generations deleted after a fenced authoritative scan. */
+    storage_key_deleted_count,
     /**
      * The length of the response body returned from network request.
      */
