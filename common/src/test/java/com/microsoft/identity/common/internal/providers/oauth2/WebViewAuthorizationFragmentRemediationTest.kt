@@ -1,0 +1,155 @@
+// Copyright (c) Microsoft Corporation.
+// All rights reserved.
+//
+// This code is licensed under the MIT License.
+//
+// Permission is hereby granted, free of charge, to any person obtaining a copy
+// of this software and associated documentation files(the "Software"), to deal
+// in the Software without restriction, including without limitation the rights
+// to use, copy, modify, merge, publish, distribute, sublicense, and / or sell
+// copies of the Software, and to permit persons to whom the Software is
+// furnished to do so, subject to the following conditions :
+//
+// The above copyright notice and this permission notice shall be included in
+// all copies or substantial portions of the Software.
+//
+// THE SOFTWARE IS PROVIDED "AS IS", WITHOUT WARRANTY OF ANY KIND, EXPRESS OR
+// IMPLIED, INCLUDING BUT NOT LIMITED TO THE WARRANTIES OF MERCHANTABILITY,
+// FITNESS FOR A PARTICULAR PURPOSE AND NONINFRINGEMENT. IN NO EVENT SHALL THE
+// AUTHORS OR COPYRIGHT HOLDERS BE LIABLE FOR ANY CLAIM, DAMAGES OR OTHER
+// LIABILITY, WHETHER IN AN ACTION OF CONTRACT, TORT OR OTHERWISE, ARISING FROM,
+// OUT OF OR IN CONNECTION WITH THE SOFTWARE OR THE USE OR OTHER DEALINGS IN
+// THE SOFTWARE.
+package com.microsoft.identity.common.internal.providers.oauth2
+
+import android.content.Intent
+import android.os.Build
+import android.os.Looper
+import androidx.activity.result.ActivityResultLauncher
+import com.microsoft.identity.common.internal.ui.webview.AzureActiveDirectoryWebViewClient
+import com.microsoft.identity.common.internal.ui.webview.ComplianceRemediationHandler
+import com.microsoft.identity.common.java.providers.RawAuthorizationResult
+import com.microsoft.identity.common.java.util.ported.LocalBroadcaster
+import com.microsoft.identity.common.java.util.ported.PropertyBag
+import org.junit.Assert.*
+import org.junit.Test
+import org.junit.runner.RunWith
+import org.mockito.kotlin.*
+import org.robolectric.RobolectricTestRunner
+import org.robolectric.Shadows.shadowOf
+import org.robolectric.annotation.Config
+import org.robolectric.annotation.LooperMode
+import java.util.concurrent.Executors
+import java.util.concurrent.TimeUnit
+
+@RunWith(RobolectricTestRunner::class)
+@Config(sdk = [Build.VERSION_CODES.P])
+@LooperMode(LooperMode.Mode.PAUSED)
+class WebViewAuthorizationFragmentRemediationTest {
+    private val fragment = CancellationCapturingFragment()
+    private val handler = mock<ComplianceRemediationHandler>()
+    private val launcher = mock<ActivityResultLauncher<Intent>>()
+    private val client = mock<AzureActiveDirectoryWebViewClient>()
+
+    private fun attachHandoff() {
+        setField("mComplianceRemediationHandler", handler)
+        setField("mComplianceRemediationLauncher", launcher)
+        setField("mAADWebViewClient", client)
+    }
+
+    private fun setField(name: String, value: Any?) {
+        WebViewAuthorizationFragment::class.java.getDeclaredField(name).apply {
+            isAccessible = true
+            set(fragment, value)
+        }
+    }
+
+    @Test
+    fun terminalResultInvalidatesAndDetachesHandoffExactlyOnce() {
+        attachHandoff()
+        val result = RawAuthorizationResult.fromResultCode(RawAuthorizationResult.ResultCode.CANCELLED)
+        fragment.propertyBagFromAuthorizationResult(result)
+        fragment.propertyBagFromAuthorizationResult(result)
+        verify(handler, times(1)).invalidate("CANCELLED")
+        verify(handler).finishTelemetry()
+        verify(launcher, times(1)).unregister()
+        verify(client, times(1)).setComplianceRemediationHandler(null)
+    }
+
+    @Test
+    fun viewDestructionInvalidatesPendingReturn() {
+        attachHandoff()
+        fragment.onDestroyView()
+        verify(handler).invalidate("view_destroyed")
+        verify(launcher).unregister()
+        verify(client).setComplianceRemediationHandler(null)
+    }
+
+    @Test
+    fun fragmentDestructionInvalidatesPendingReturn() {
+        attachHandoff()
+        fragment.onDestroy()
+        verify(handler).invalidate("fragment_destroyed")
+        verify(launcher).unregister()
+    }
+
+    @Test
+    fun backgroundTerminalResultNeverUnregistersLauncherOffMainThread() {
+        attachHandoff()
+        doAnswer {
+            assertSame("Telemetry finalization must run on main", Looper.getMainLooper().thread, Thread.currentThread())
+            null
+        }.whenever(handler).finishTelemetry()
+        doAnswer {
+            assertSame("Activity Result cleanup must run on main", Looper.getMainLooper().thread, Thread.currentThread())
+            null
+        }.whenever(launcher).unregister()
+        val executor = Executors.newSingleThreadExecutor()
+        try {
+            executor.submit {
+                fragment.propertyBagFromAuthorizationResult(
+                    RawAuthorizationResult.fromResultCode(RawAuthorizationResult.ResultCode.SDK_CANCELLED))
+            }.get(5, TimeUnit.SECONDS)
+            shadowOf(Looper.getMainLooper()).idle()
+            verify(handler, atLeastOnce()).invalidate("SDK_CANCELLED")
+            verify(handler).finishTelemetry()
+            verify(launcher).unregister()
+        } finally {
+            executor.shutdownNow()
+        }
+    }
+
+    @Test
+    fun replacementCancellationReceiverInvalidatesHandoffBeforeUiCleanup() {
+        attachHandoff()
+        val receiver = AuthorizationFragment::class.java.getDeclaredField("mCancelRequestReceiver").run {
+            isAccessible = true
+            get(fragment) as LocalBroadcaster.IReceiverCallback
+        }
+        val executor = Executors.newSingleThreadExecutor()
+        try {
+            executor.submit { receiver.onReceive(PropertyBag()) }.get(5, TimeUnit.SECONDS)
+            assertEquals(RawAuthorizationResult.ResultCode.SDK_CANCELLED, fragment.result!!.resultCode)
+            verify(handler).invalidate("SDK_CANCELLED")
+            verify(handler, never()).finishTelemetry()
+            verify(launcher, never()).unregister()
+            shadowOf(Looper.getMainLooper()).idle()
+            verify(handler).finishTelemetry()
+            verify(launcher).unregister()
+            verify(client).setComplianceRemediationHandler(null)
+        } finally {
+            executor.shutdownNow()
+        }
+    }
+
+    class CancellationCapturingFragment : WebViewAuthorizationFragment() {
+        var result: RawAuthorizationResult? = null
+
+        public override fun propertyBagFromAuthorizationResult(result: RawAuthorizationResult): PropertyBag {
+            this.result = result
+            return super.propertyBagFromAuthorizationResult(result)
+        }
+
+        override fun finish() = Unit
+    }
+}

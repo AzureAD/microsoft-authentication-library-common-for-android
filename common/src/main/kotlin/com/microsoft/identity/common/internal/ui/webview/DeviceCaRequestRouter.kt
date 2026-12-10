@@ -23,17 +23,16 @@
 package com.microsoft.identity.common.internal.ui.webview
 
 import android.app.Activity
-import android.app.admin.DevicePolicyManager
 import android.content.ActivityNotFoundException
 import android.content.Intent
 import android.net.Uri
 import android.webkit.WebView
 import com.microsoft.identity.common.adal.internal.AuthenticationConstants
 import com.microsoft.identity.common.adal.internal.AuthenticationConstants.Broker.COMPANY_PORTAL_APP_PACKAGE_NAME
-import com.microsoft.identity.common.adal.internal.AuthenticationConstants.Broker.INTUNE_APP_PACKAGE_NAME
 import com.microsoft.identity.common.adal.internal.AuthenticationConstants.Broker.IPPHONE_APP_PACKAGE_NAME
 import com.microsoft.identity.common.adal.internal.AuthenticationConstants.Broker.IPPHONE_APP_SHA512_RELEASE_SIGNATURE
 import com.microsoft.identity.common.internal.broker.PackageHelper
+import com.microsoft.identity.common.internal.platform.DeviceManagementAppResolver
 import com.microsoft.identity.common.internal.ui.webview.DeviceCaUrlLaunchTelemetryProperties.AppLinkLaunchOutcome
 import com.microsoft.identity.common.internal.ui.webview.DeviceCaUrlLaunchTelemetryProperties.DeviceCaUrlRoutingOutcome
 import com.microsoft.identity.common.internal.ui.webview.DeviceCaUrlLaunchTelemetryProperties.DeviceManagementOwner
@@ -160,34 +159,18 @@ internal class DeviceCaRequestRouter(private val host: Host) {
     }
 
     fun resolveDeviceManagementAppPackage(): String? {
-        val methodTag = "$TAG:resolveDeviceManagementAppPackage"
-        val devicePolicyManager = host.activity().getSystemService(Activity.DEVICE_POLICY_SERVICE)
-            as? DevicePolicyManager
-        if (devicePolicyManager == null) {
-            Logger.warn(methodTag, "DevicePolicyManager is unavailable. No management owner can be detected.")
-            setManagementOwner(DeviceManagementOwner.DEVICE_POLICY_MANAGER_UNAVAILABLE)
-            return null
-        }
-
-        if (devicePolicyManager.isProfileOwnerApp(COMPANY_PORTAL_APP_PACKAGE_NAME)) {
-            Logger.info(methodTag, "Company Portal is the profile owner in the current Android user.")
-            setManagementOwner(DeviceManagementOwner.COMPANY_PORTAL_PROFILE)
-            return COMPANY_PORTAL_APP_PACKAGE_NAME
-        }
-        if (devicePolicyManager.isProfileOwnerApp(GOOGLE_DPC_PACKAGE_NAME)) {
-            Logger.info(methodTag, "Google DPC is the profile owner in the current Android user.")
-            setManagementOwner(DeviceManagementOwner.GOOGLE_DPC_PROFILE)
-            return INTUNE_APP_PACKAGE_NAME
-        }
-        if (devicePolicyManager.isDeviceOwnerApp(GOOGLE_DPC_PACKAGE_NAME)) {
-            Logger.info(methodTag, "Google DPC is the device owner.")
-            setManagementOwner(DeviceManagementOwner.GOOGLE_DPC_DEVICE)
-            return INTUNE_APP_PACKAGE_NAME
-        }
-
-        Logger.info(methodTag, "No supported profile owner or device owner was detected.")
-        setManagementOwner(DeviceManagementOwner.NONE)
-        return null
+        val owner = DeviceManagementAppResolver.resolveOwner(host.activity())
+        setManagementOwner(
+            when (owner) {
+                DeviceManagementAppResolver.Owner.COMPANY_PORTAL_PROFILE -> DeviceManagementOwner.COMPANY_PORTAL_PROFILE
+                DeviceManagementAppResolver.Owner.GOOGLE_DPC_PROFILE -> DeviceManagementOwner.GOOGLE_DPC_PROFILE
+                DeviceManagementAppResolver.Owner.GOOGLE_DPC_DEVICE -> DeviceManagementOwner.GOOGLE_DPC_DEVICE
+                DeviceManagementAppResolver.Owner.DEVICE_POLICY_MANAGER_UNAVAILABLE ->
+                    DeviceManagementOwner.DEVICE_POLICY_MANAGER_UNAVAILABLE
+                DeviceManagementAppResolver.Owner.NONE -> DeviceManagementOwner.NONE
+            },
+        )
+        return owner.appPackageName
     }
 
     fun launchReWpjManagementApp(managementAppPackage: String) {
@@ -412,7 +395,6 @@ internal class DeviceCaRequestRouter(private val host: Host) {
 
     private companion object {
         private val TAG = DeviceCaRequestRouter::class.java.simpleName
-        private const val GOOGLE_DPC_PACKAGE_NAME = "com.google.android.apps.work.clouddpc"
         private const val HTTPS_URL_PREFIX = "https://"
         private const val RE_WPJ_HANDOFF_URI = "intune-remediation://re-wpj"
     }

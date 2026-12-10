@@ -1034,6 +1034,21 @@ public enum AttributeName {
      */
     operation_outcome,
 
+    /** Effective enabled-path decision; no disabled-path remediation event is emitted. */
+    compliance_remediation_flight_enabled,
+
+    /** Latest selected route: management_app or website; does not imply remediation success. */
+    compliance_remediation_route,
+
+    /** Bounded selection/failure reason, terminal authorization result code, or view/fragment teardown. */
+    compliance_remediation_reason,
+
+    /** Normalized companion result: ok, canceled, or other; not an authentication outcome. */
+    compliance_remediation_android_result,
+
+    /** Monotonic milliseconds from successful launch dispatch to callback; absent for synchronous return. */
+    compliance_remediation_handoff_duration_ms,
+
     //endregion
 
     //region x-ms-clientdata server telemetry attributes

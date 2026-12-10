@@ -207,6 +207,9 @@ public class AzureActiveDirectoryWebViewClient extends OAuth2WebViewClient {
     private String mRequestUrl;
     private boolean mInWebCpFlow = false;
 
+    @Nullable
+    private ComplianceRemediationHandler mComplianceRemediationHandler;
+
     /**
      * The most recent {@code https} main-frame URL observed by this WebView, used as the trusted
      * same-origin reference when validating a PKeyAuth challenge's attacker-controlled
@@ -666,6 +669,15 @@ public class AzureActiveDirectoryWebViewClient extends OAuth2WebViewClient {
     }
 
     /**
+     * Attaches or detaches the authorization Fragment's flight-enabled remediation handler.
+     *
+     * @param handler the request-owned handoff handler, or null to detach it.
+     */
+    public void setComplianceRemediationHandler(@Nullable final ComplianceRemediationHandler handler) {
+        mComplianceRemediationHandler = handler;
+    }
+
+    /**
      * Interpret and take action on a redirect url.
      * This function will return true in every case save 1.  That is, when the URL is none of:
      * <ul><li>A urn containing an authorization challenge (starts with "urn:http-auth:PKeyAuth")</li>
@@ -735,8 +747,28 @@ public class AzureActiveDirectoryWebViewClient extends OAuth2WebViewClient {
                 Logger.info(methodTag,"Navigation starts with the redirect uri. It is a redirect request.");
                 processRedirectUrl(view, url);
             } else if (isWebsiteRequestUrl(formattedURL)) {
+                // Only eligible main-frame compliance links may interrupt authorization.
+                final ComplianceRemediationHandler handler = mComplianceRemediationHandler;
+                if (handler != null && isForMainFrame
+                        && CommonFlightsManager.INSTANCE.getFlightsProvider()
+                        .isFlightEnabled(CommonFlight.ENABLE_COMPLIANCE_REMEDIATION_RETURN)
+                        && ComplianceRemediationUrl.isSupported(url)) {
+                    if (!handler.tryLaunch()) {
+                        // Keep fallback and cancellation under the same request-owned dispatch gate.
+                        handler.runWebsiteFallback(() -> processWebsiteRequest(view, url));
+                    }
+                    return true;
+                }
                 Logger.info(methodTag,"It is an external website request");
                 processWebsiteRequest(view, url);
+            } else if (mComplianceRemediationHandler != null && isForMainFrame
+                    && CommonFlightsManager.INSTANCE.getFlightsProvider()
+                    .isFlightEnabled(CommonFlight.ENABLE_COMPLIANCE_REMEDIATION_RETURN)
+                    && ComplianceRemediationUrl.isComplianceRedirect(url)) {
+                // Handle compliance before generic msauth installation routing; a declined handoff
+                // must continue to the extracted website, not fall through to installation.
+                Logger.info(methodTag, "It is a compliance remediation redirect request.");
+                processComplianceRemediationRequest(view, url);
             } else if (isInstallRequestUrl(formattedURL)) {
                 Logger.info(methodTag,"It is an install request");
                 processInstallRequest(view, url);
@@ -1399,6 +1431,26 @@ public class AzureActiveDirectoryWebViewClient extends OAuth2WebViewClient {
     private void processSwitchBrowserRequest(@NonNull final String url) {
         // The coordinator reports UI status + the terminal result to the fragment's listener.
         mSwitchBrowserProtocolCoordinator.processSwitchBrowserRedirectAsync(url, mRequestUrl, mRedirectUrl);
+    }
+
+    /**
+     * Owns an enabled msauth compliance redirect, including website continuation and invalid input.
+     * Never lets a declined handoff fall through to generic broker-install handling.
+     */
+    private void processComplianceRemediationRequest(@NonNull final WebView view, @NonNull final String url) {
+        final String websiteUrl = ComplianceRemediationUrl.getWebsiteUrl(url);
+        if (websiteUrl == null) {
+            Logger.warn(TAG, "Compliance redirect has no valid website destination.");
+            view.stopLoading();
+            returnError(ErrorStrings.WEBCP_URI_INVALID, "Compliance redirect has no valid website destination.");
+            return;
+        }
+        final ComplianceRemediationHandler handler = mComplianceRemediationHandler;
+        if (handler == null) {
+            processWebsiteRequest(view, websiteUrl);
+        } else if (!handler.tryLaunch()) {
+            handler.runWebsiteFallback(() -> processWebsiteRequest(view, websiteUrl));
+        }
     }
 
     @VisibleForTesting(otherwise = VisibleForTesting.PRIVATE)

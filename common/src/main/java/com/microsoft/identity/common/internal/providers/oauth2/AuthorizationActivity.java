@@ -41,14 +41,11 @@ import java.util.HashMap;
 
 import io.opentelemetry.api.trace.SpanContext;
 import io.opentelemetry.context.Context;
-import lombok.Getter;
 import lombok.experimental.Accessors;
 
 public class AuthorizationActivity extends DualScreenActivity {
 
     public static final String TAG = AuthorizationActivity.class.getSimpleName();
-    @Getter
-    @Accessors(prefix = "m")
     private SpanContext mSpanContext;
 
 
@@ -59,6 +56,11 @@ public class AuthorizationActivity extends DualScreenActivity {
 
     public AuthorizationFragment getFragment() {
         return mFragment;
+    }
+
+    /** Returns the serialized request parent, including when baggage propagation is unavailable. */
+    public SpanContext getSpanContext() {
+        return mSpanContext;
     }
 
     @Override
