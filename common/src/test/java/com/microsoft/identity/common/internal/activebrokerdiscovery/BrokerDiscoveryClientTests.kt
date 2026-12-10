@@ -45,13 +45,35 @@ import com.microsoft.identity.common.java.crypto.key.PredefinedKeyProvider
 import com.microsoft.identity.common.java.exception.ClientException
 import com.microsoft.identity.common.java.exception.ClientException.ONLY_SUPPORTS_ACCOUNT_MANAGER_ERROR_CODE
 import com.microsoft.identity.common.java.exception.ErrorStrings
+import com.microsoft.identity.common.java.flighting.CommonFlight
+import com.microsoft.identity.common.java.flighting.CommonFlightsManager
+import com.microsoft.identity.common.java.flighting.IFlightConfig
+import com.microsoft.identity.common.java.flighting.IFlightsManager
+import com.microsoft.identity.common.java.flighting.IFlightsProvider
+import com.microsoft.identity.common.java.opentelemetry.AttributeName
+import com.microsoft.identity.common.java.opentelemetry.BrokerDiscoveryTelemetryConstants
+import com.microsoft.identity.common.java.opentelemetry.DefaultOTelSpanFactory
+import com.microsoft.identity.common.java.opentelemetry.IOTelSpanFactory
+import com.microsoft.identity.common.java.opentelemetry.OTelUtility
+import com.microsoft.identity.common.java.opentelemetry.SpanName
+import io.mockk.every
+import io.mockk.mockk
+import io.mockk.verify
+import io.opentelemetry.api.common.AttributeKey
+import io.opentelemetry.api.common.Attributes
+import io.opentelemetry.api.trace.Span
+import io.opentelemetry.api.trace.SpanContext
+import io.opentelemetry.api.trace.StatusCode
 import kotlinx.coroutines.launch
 import kotlinx.coroutines.runBlocking
+import org.json.JSONObject
+import org.junit.After
 import org.junit.Assert
 import org.junit.Test
 import org.junit.runner.RunWith
 import org.robolectric.RobolectricTestRunner
 import java.util.concurrent.CountDownLatch
+import java.util.concurrent.TimeUnit
 import java.util.concurrent.atomic.AtomicBoolean
 import java.util.concurrent.atomic.AtomicInteger
 
@@ -1201,6 +1223,814 @@ class BrokerDiscoveryClientTests {
                 .edit().clear().commit()
             SharedPreferencesFileManager.clearSingletonCache()
             AuthenticationSettings.INSTANCE.clearSecretKeysForTestCases()
+        }
+    }
+
+    @After
+    fun tearDown() {
+        CommonFlightsManager.resetFlightsManager()
+        OTelUtility.setSpanFactory(DefaultOTelSpanFactory())
+    }
+
+    private class CapturingSpanFactory(
+        private val targetName: String
+    ) : IOTelSpanFactory {
+        private val delegate = DefaultOTelSpanFactory()
+        val capturedSpans: MutableList<RecordingSpan> = mutableListOf()
+
+        private fun capture(): RecordingSpan {
+            val span = RecordingSpan()
+            synchronized(capturedSpans) {
+                capturedSpans.add(span)
+            }
+            return span
+        }
+
+        override fun createSpan(name: String): Span =
+            if (name == targetName) capture() else delegate.createSpan(name)
+
+        override fun createSpan(name: String, callingPackageName: String): Span =
+            if (name == targetName) capture() else delegate.createSpan(name, callingPackageName)
+
+        override fun createSpanFromParent(name: String, parentSpanContext: SpanContext?): Span =
+            if (name == targetName) capture() else delegate.createSpanFromParent(name, parentSpanContext)
+
+        override fun createSpanFromParent(
+            name: String,
+            parentSpanContext: SpanContext?,
+            callingPackageName: String
+        ): Span =
+            if (name == targetName) capture() else delegate.createSpanFromParent(
+                name,
+                parentSpanContext,
+                callingPackageName
+            )
+    }
+
+    private class RecordingSpan : Span {
+        val attributes: MutableMap<String, Any?> = LinkedHashMap()
+        var statusCode: StatusCode = StatusCode.UNSET
+        var statusDescription: String = ""
+        var endCount: Int = 0
+        var recordedExceptionCount: Int = 0
+
+        override fun <T : Any?> setAttribute(key: AttributeKey<T>, value: T?): Span {
+            attributes[key.key] = value
+            return this
+        }
+
+        override fun addEvent(name: String, attributes: Attributes): Span = this
+
+        override fun addEvent(
+            name: String,
+            attributes: Attributes,
+            timestamp: Long,
+            unit: TimeUnit
+        ): Span = this
+
+        override fun setStatus(statusCode: StatusCode, description: String): Span {
+            this.statusCode = statusCode
+            this.statusDescription = description
+            return this
+        }
+
+        override fun recordException(exception: Throwable, additionalAttributes: Attributes): Span {
+            recordedExceptionCount++
+            return this
+        }
+
+        override fun updateName(name: String): Span = this
+
+        override fun end() {
+            endCount++
+        }
+
+        override fun end(timestamp: Long, unit: TimeUnit) {
+            end()
+        }
+
+        override fun getSpanContext(): SpanContext = SpanContext.getInvalid()
+
+        override fun isRecording(): Boolean = true
+    }
+
+    private fun setDiscoveryLatencyTelemetryFlight(enabled: Boolean) {
+        val provider = object : IFlightsProvider {
+            override fun isFlightEnabled(flightConfig: IFlightConfig): Boolean =
+                if (flightConfig == CommonFlight.ENABLE_BROKER_DISCOVERY_LATENCY_TELEMETRY) {
+                    enabled
+                } else {
+                    flightConfig.defaultValue as Boolean
+                }
+
+            override fun getBooleanValue(flightConfig: IFlightConfig): Boolean = isFlightEnabled(flightConfig)
+            override fun getIntValue(flightConfig: IFlightConfig): Int = flightConfig.defaultValue as Int
+            override fun getDoubleValue(flightConfig: IFlightConfig): Double = flightConfig.defaultValue as Double
+            override fun getStringValue(flightConfig: IFlightConfig): String = flightConfig.defaultValue as String
+            override fun getJsonValue(flightConfig: IFlightConfig): JSONObject = flightConfig.defaultValue as JSONObject
+        }
+        val manager = object : IFlightsManager {
+            override fun getFlightsProvider(waitForConfigsWithTimeoutInMs: Long): IFlightsProvider = provider
+            override fun getFlightsProviderForTenant(
+                tenantId: String,
+                waitForConfigsWithTimeoutInMs: Long
+            ): IFlightsProvider = provider
+        }
+        CommonFlightsManager.initializeCommonFlightsManager(manager)
+    }
+
+    private fun setThrowingFlightsManager() {
+        val throwingManager = object : IFlightsManager {
+            override fun getFlightsProvider(waitForConfigsWithTimeoutInMs: Long): IFlightsProvider {
+                throw IllegalStateException("Simulated ECS flights provider failure")
+            }
+
+            override fun getFlightsProviderForTenant(
+                tenantId: String,
+                waitForConfigsWithTimeoutInMs: Long
+            ): IFlightsProvider {
+                throw IllegalStateException("Simulated ECS flights provider failure")
+            }
+        }
+        CommonFlightsManager.initializeCommonFlightsManager(throwingManager)
+    }
+
+    private fun createIpcStrategy(
+        onCommunicate: (BrokerOperationBundle) -> Bundle?
+    ): IIpcStrategy = object : IIpcStrategy {
+        override fun communicateToBroker(bundle: BrokerOperationBundle): Bundle? = onCommunicate(bundle)
+        override fun isSupportedByTargetedBroker(targetedBrokerPackageName: String): Boolean = true
+        override fun getType(): IIpcStrategy.Type = IIpcStrategy.Type.CONTENT_PROVIDER
+    }
+
+    private fun createSuccessBundle(
+        broker: BrokerData,
+        protocolVersion: String? = null,
+        forceExecuted: Boolean = false
+    ): Bundle = Bundle().apply {
+        putString(BrokerDiscoveryClient.ACTIVE_BROKER_PACKAGE_NAME_BUNDLE_KEY, broker.packageName)
+        putString(
+            BrokerDiscoveryClient.ACTIVE_BROKER_SIGNING_CERTIFICATE_THUMBPRINT_BUNDLE_KEY,
+            broker.signingCertificateThumbprint
+        )
+        if (forceExecuted) {
+            putBoolean(BrokerDiscoveryClient.FORCE_TRIGGER_BROKER_DISCOVERY_RESULT_EXECUTED_BUNDLE_KEY, true)
+        }
+        if (protocolVersion != null) {
+            putString(BrokerDiscoveryClient.BROKER_DISCOVERY_PROTOCOL_VERSION_BUNDLE_KEY, protocolVersion)
+        }
+    }
+
+    @Test
+    fun testDiscoveryLatencyTelemetry_flightOff_emitsNoSpansAndDoesNotReadProtocolKey() {
+        CommonFlightsManager.resetFlightsManager()
+        val spanFactory = CapturingSpanFactory(SpanName.BrokerDiscoveryClientDiscovery.name)
+        OTelUtility.setSpanFactory(spanFactory)
+
+        val mockBundle = mockk<Bundle>()
+        every { mockBundle.getSerializable(BrokerDiscoveryClient.ERROR_BUNDLE_KEY) } returns null
+        every {
+            mockBundle.containsKey(BrokerDiscoveryClient.FORCE_TRIGGER_BROKER_DISCOVERY_RESULT_EXECUTED_BUNDLE_KEY)
+        } returns true
+        every {
+            mockBundle.getString(BrokerDiscoveryClient.ACTIVE_BROKER_PACKAGE_NAME_BUNDLE_KEY)
+        } returns prodMicrosoftAuthenticator.packageName
+        every {
+            mockBundle.getString(BrokerDiscoveryClient.ACTIVE_BROKER_SIGNING_CERTIFICATE_THUMBPRINT_BUNDLE_KEY)
+        } returns prodMicrosoftAuthenticator.signingCertificateThumbprint
+
+        val client = BrokerDiscoveryClient(
+            brokerCandidates = setOf(prodMicrosoftAuthenticator),
+            getActiveBrokerFromAccountManager = { throw IllegalStateException("AM should not be called") },
+            ipcStrategy = createIpcStrategy { mockBundle },
+            cache = InMemoryActiveBrokerCache(),
+            isPackageInstalled = { true },
+            isValidBroker = { true }
+        )
+
+        Assert.assertEquals(prodMicrosoftAuthenticator, client.getActiveBroker(shouldSkipCache = true))
+        Assert.assertEquals(prodMicrosoftAuthenticator, client.getActiveBrokerWithInMemoryCache(null))
+        Assert.assertEquals(prodMicrosoftAuthenticator, client.forceBrokerRediscovery(prodMicrosoftAuthenticator))
+
+        Assert.assertTrue(spanFactory.capturedSpans.isEmpty())
+        verify(exactly = 0) {
+            mockBundle.getString(BrokerDiscoveryClient.BROKER_DISCOVERY_PROTOCOL_VERSION_BUNDLE_KEY)
+        }
+    }
+
+    @Test
+    fun testDiscoveryLatencyTelemetry_providerThrows_fallsBackToDisabledWithZeroSpansAndBundleReads() {
+        setThrowingFlightsManager()
+        val spanFactory = CapturingSpanFactory(SpanName.BrokerDiscoveryClientDiscovery.name)
+        OTelUtility.setSpanFactory(spanFactory)
+
+        val mockBundle = mockk<Bundle>()
+        every { mockBundle.getSerializable(BrokerDiscoveryClient.ERROR_BUNDLE_KEY) } returns null
+        every {
+            mockBundle.getString(BrokerDiscoveryClient.ACTIVE_BROKER_PACKAGE_NAME_BUNDLE_KEY)
+        } returns prodMicrosoftAuthenticator.packageName
+        every {
+            mockBundle.getString(BrokerDiscoveryClient.ACTIVE_BROKER_SIGNING_CERTIFICATE_THUMBPRINT_BUNDLE_KEY)
+        } returns prodMicrosoftAuthenticator.signingCertificateThumbprint
+
+        val client = BrokerDiscoveryClient(
+            brokerCandidates = setOf(prodMicrosoftAuthenticator),
+            getActiveBrokerFromAccountManager = { throw IllegalStateException("AM should not be called") },
+            ipcStrategy = createIpcStrategy { mockBundle },
+            cache = InMemoryActiveBrokerCache(),
+            isPackageInstalled = { true },
+            isValidBroker = { true }
+        )
+
+        Assert.assertEquals(prodMicrosoftAuthenticator, client.getActiveBroker(shouldSkipCache = true))
+        Assert.assertTrue(spanFactory.capturedSpans.isEmpty())
+        verify(exactly = 0) {
+            mockBundle.getString(BrokerDiscoveryClient.BROKER_DISCOVERY_PROTOCOL_VERSION_BUNDLE_KEY)
+        }
+    }
+
+    @Test
+    fun testDiscoveryLatencyTelemetry_flightOn_ipcSuccessEmitsProtocolAndInstalledValidCandidateCount() {
+        setDiscoveryLatencyTelemetryFlight(true)
+        val spanFactory = CapturingSpanFactory(SpanName.BrokerDiscoveryClientDiscovery.name)
+        OTelUtility.setSpanFactory(spanFactory)
+
+        val uninstalledCandidate = BrokerData("com.example.uninstalled", "sig-uninstalled")
+        val invalidCandidate = BrokerData("com.example.invalid", "sig-invalid")
+        val protocolVersions = listOf(
+            BrokerDiscoveryTelemetryConstants.PROTOCOL_VERSION_V2,
+            BrokerDiscoveryTelemetryConstants.PROTOCOL_VERSION_BROKER_CACHE
+        )
+
+        protocolVersions.forEachIndexed { index, expectedProtocol ->
+            val client = BrokerDiscoveryClient(
+                brokerCandidates = setOf(
+                    prodMicrosoftAuthenticator,
+                    prodCompanyPortal,
+                    uninstalledCandidate,
+                    invalidCandidate
+                ),
+                getActiveBrokerFromAccountManager = { throw IllegalStateException("AM should not be called") },
+                ipcStrategy = createIpcStrategy {
+                    createSuccessBundle(prodMicrosoftAuthenticator, protocolVersion = expectedProtocol)
+                },
+                cache = InMemoryActiveBrokerCache(),
+                isPackageInstalled = { it != uninstalledCandidate },
+                isValidBroker = { it != invalidCandidate }
+            )
+
+            Assert.assertEquals(prodMicrosoftAuthenticator, client.getActiveBroker(shouldSkipCache = true))
+            Assert.assertEquals(index + 1, spanFactory.capturedSpans.size)
+            val span = spanFactory.capturedSpans[index]
+            Assert.assertEquals(StatusCode.OK, span.statusCode)
+            Assert.assertEquals(1, span.endCount)
+            Assert.assertEquals(0, span.recordedExceptionCount)
+            Assert.assertEquals(
+                expectedProtocol,
+                span.attributes[AttributeName.broker_discovery_protocol_version.name]
+            )
+            Assert.assertEquals(
+                2L,
+                span.attributes[AttributeName.broker_discovery_candidate_count.name]
+            )
+            val durationMs = span.attributes[AttributeName.broker_discovery_total_duration_ms.name] as Long
+            Assert.assertTrue("durationMs must be non-negative", durationMs >= 0L)
+        }
+    }
+
+    @Test
+    fun testDiscoveryLatencyTelemetry_flightOn_oldBrokerOmittingKeyAndUntrustedKeyMapToUnknown() {
+        setDiscoveryLatencyTelemetryFlight(true)
+        val spanFactory = CapturingSpanFactory(SpanName.BrokerDiscoveryClientDiscovery.name)
+        OTelUtility.setSpanFactory(spanFactory)
+
+        val rawInputs = listOf<String?>(null, "untrusted-user@contoso.com-value")
+        rawInputs.forEachIndexed { index, rawProtocol ->
+            val client = BrokerDiscoveryClient(
+                brokerCandidates = setOf(prodMicrosoftAuthenticator),
+                getActiveBrokerFromAccountManager = { throw IllegalStateException("AM should not be called") },
+                ipcStrategy = createIpcStrategy {
+                    createSuccessBundle(prodMicrosoftAuthenticator, protocolVersion = rawProtocol)
+                },
+                cache = InMemoryActiveBrokerCache(),
+                isPackageInstalled = { true },
+                isValidBroker = { true }
+            )
+
+            Assert.assertEquals(prodMicrosoftAuthenticator, client.getActiveBroker(shouldSkipCache = true))
+            val span = spanFactory.capturedSpans[index]
+            Assert.assertEquals(StatusCode.OK, span.statusCode)
+            Assert.assertEquals(1, span.endCount)
+            Assert.assertEquals(
+                BrokerDiscoveryTelemetryConstants.PROTOCOL_VERSION_UNKNOWN,
+                span.attributes[AttributeName.broker_discovery_protocol_version.name]
+            )
+            Assert.assertEquals(
+                1L,
+                span.attributes[AttributeName.broker_discovery_candidate_count.name]
+            )
+        }
+    }
+
+    @Test
+    fun testDiscoveryLatencyTelemetry_flightOn_inMemoryCacheMissAndHitEmitSingleSpanEach() {
+        setDiscoveryLatencyTelemetryFlight(true)
+        val spanFactory = CapturingSpanFactory(SpanName.BrokerDiscoveryClientDiscovery.name)
+        OTelUtility.setSpanFactory(spanFactory)
+
+        val client = BrokerDiscoveryClient(
+            brokerCandidates = setOf(prodMicrosoftAuthenticator),
+            getActiveBrokerFromAccountManager = { throw IllegalStateException("AM should not be called") },
+            ipcStrategy = createIpcStrategy {
+                createSuccessBundle(
+                    prodMicrosoftAuthenticator,
+                    protocolVersion = BrokerDiscoveryTelemetryConstants.PROTOCOL_VERSION_V2
+                )
+            },
+            cache = InMemoryActiveBrokerCache(),
+            isPackageInstalled = { true },
+            isValidBroker = { true }
+        )
+
+        // First call: in-memory cache miss -> IPC discovery -> single span with protocol="2", candidates=1L
+        Assert.assertEquals(prodMicrosoftAuthenticator, client.getActiveBrokerWithInMemoryCache(null))
+        Assert.assertEquals(1, spanFactory.capturedSpans.size)
+        val missSpan = spanFactory.capturedSpans[0]
+        Assert.assertEquals(StatusCode.OK, missSpan.statusCode)
+        Assert.assertEquals(
+            BrokerDiscoveryTelemetryConstants.PROTOCOL_VERSION_V2,
+            missSpan.attributes[AttributeName.broker_discovery_protocol_version.name]
+        )
+        Assert.assertEquals(1L, missSpan.attributes[AttributeName.broker_discovery_candidate_count.name])
+
+        // Second call: in-memory cache hit -> single span with protocol="cache", candidates=0L
+        Assert.assertEquals(prodMicrosoftAuthenticator, client.getActiveBrokerWithInMemoryCache(null))
+        Assert.assertEquals(2, spanFactory.capturedSpans.size)
+        val hitSpan = spanFactory.capturedSpans[1]
+        Assert.assertEquals(StatusCode.OK, hitSpan.statusCode)
+        Assert.assertEquals(1, hitSpan.endCount)
+        Assert.assertEquals(
+            BrokerDiscoveryTelemetryConstants.PROTOCOL_VERSION_CACHE,
+            hitSpan.attributes[AttributeName.broker_discovery_protocol_version.name]
+        )
+        Assert.assertEquals(0L, hitSpan.attributes[AttributeName.broker_discovery_candidate_count.name])
+        Assert.assertTrue((hitSpan.attributes[AttributeName.broker_discovery_total_duration_ms.name] as Long) >= 0L)
+
+        // Null cached in-memory broker also emits protocol="cache", candidates=0L
+        client.cachedData = BrokerDiscoveryClient.CachedBrokerData(null)
+        Assert.assertNull(client.getActiveBrokerWithInMemoryCache(null))
+        Assert.assertEquals(3, spanFactory.capturedSpans.size)
+        val nullHitSpan = spanFactory.capturedSpans[2]
+        Assert.assertEquals(StatusCode.OK, nullHitSpan.statusCode)
+        Assert.assertEquals(
+            BrokerDiscoveryTelemetryConstants.PROTOCOL_VERSION_CACHE,
+            nullHitSpan.attributes[AttributeName.broker_discovery_protocol_version.name]
+        )
+        Assert.assertEquals(0L, nullHitSpan.attributes[AttributeName.broker_discovery_candidate_count.name])
+    }
+
+    @Test
+    fun testDiscoveryLatencyTelemetry_flightOn_persistentCacheHitAndCachedAccountManager() {
+        setDiscoveryLatencyTelemetryFlight(true)
+        val spanFactory = CapturingSpanFactory(SpanName.BrokerDiscoveryClientDiscovery.name)
+        OTelUtility.setSpanFactory(spanFactory)
+
+        val persistentCache = InMemoryActiveBrokerCache().apply {
+            setCachedActiveBroker(prodMicrosoftAuthenticator)
+        }
+        val cachedClient = BrokerDiscoveryClient(
+            brokerCandidates = setOf(prodMicrosoftAuthenticator, prodCompanyPortal),
+            getActiveBrokerFromAccountManager = { throw IllegalStateException("AM should not be called") },
+            ipcStrategy = createIpcStrategy { throw IllegalStateException("IPC should not be called") },
+            cache = persistentCache,
+            isPackageInstalled = { true },
+            isValidBroker = { true }
+        )
+
+        Assert.assertEquals(prodMicrosoftAuthenticator, cachedClient.getActiveBroker(shouldSkipCache = false))
+        Assert.assertEquals(1, spanFactory.capturedSpans.size)
+        val cacheSpan = spanFactory.capturedSpans[0]
+        Assert.assertEquals(StatusCode.OK, cacheSpan.statusCode)
+        Assert.assertEquals(
+            BrokerDiscoveryTelemetryConstants.PROTOCOL_VERSION_CACHE,
+            cacheSpan.attributes[AttributeName.broker_discovery_protocol_version.name]
+        )
+        Assert.assertEquals(0L, cacheSpan.attributes[AttributeName.broker_discovery_candidate_count.name])
+
+        val amCache = InMemoryActiveBrokerCache().apply {
+            setShouldUseAccountManagerForTheNextMilliseconds(TimeUnit.MINUTES.toMillis(60))
+        }
+        val amClient = BrokerDiscoveryClient(
+            brokerCandidates = setOf(prodMicrosoftAuthenticator, prodCompanyPortal),
+            getActiveBrokerFromAccountManager = { prodCompanyPortal },
+            ipcStrategy = createIpcStrategy { throw IllegalStateException("IPC should not be called") },
+            cache = amCache,
+            isPackageInstalled = { true },
+            isValidBroker = { true }
+        )
+
+        Assert.assertEquals(prodCompanyPortal, amClient.getActiveBroker(shouldSkipCache = false))
+        Assert.assertEquals(2, spanFactory.capturedSpans.size)
+        val amSpan = spanFactory.capturedSpans[1]
+        Assert.assertEquals(StatusCode.OK, amSpan.statusCode)
+        Assert.assertEquals(
+            BrokerDiscoveryTelemetryConstants.PROTOCOL_VERSION_ACCOUNT_MANAGER,
+            amSpan.attributes[AttributeName.broker_discovery_protocol_version.name]
+        )
+        Assert.assertEquals(0L, amSpan.attributes[AttributeName.broker_discovery_candidate_count.name])
+    }
+
+    @Test
+    fun testDiscoveryLatencyTelemetry_flightOn_ipcFailureFallsBackToAccountManagerWithCandidateCount() {
+        setDiscoveryLatencyTelemetryFlight(true)
+        val spanFactory = CapturingSpanFactory(SpanName.BrokerDiscoveryClientDiscovery.name)
+        OTelUtility.setSpanFactory(spanFactory)
+
+        val cache = InMemoryActiveBrokerCache()
+        val client = BrokerDiscoveryClient(
+            brokerCandidates = setOf(prodMicrosoftAuthenticator, prodCompanyPortal),
+            getActiveBrokerFromAccountManager = { prodCompanyPortal },
+            ipcStrategy = createIpcStrategy {
+                throw BrokerCommunicationException(
+                    BrokerCommunicationException.Category.OPERATION_NOT_SUPPORTED_ON_SERVER_SIDE,
+                    IIpcStrategy.Type.CONTENT_PROVIDER,
+                    null,
+                    null
+                )
+            },
+            cache = cache,
+            isPackageInstalled = { true },
+            isValidBroker = { true }
+        )
+
+        Assert.assertEquals(prodCompanyPortal, client.getActiveBroker(shouldSkipCache = false))
+        Assert.assertTrue("60-minute AccountManager fallback TTL must be preserved", cache.shouldUseAccountManager())
+        Assert.assertEquals(1, spanFactory.capturedSpans.size)
+        val span = spanFactory.capturedSpans[0]
+        Assert.assertEquals(StatusCode.OK, span.statusCode)
+        Assert.assertEquals(1, span.endCount)
+        Assert.assertEquals(
+            BrokerDiscoveryTelemetryConstants.PROTOCOL_VERSION_ACCOUNT_MANAGER,
+            span.attributes[AttributeName.broker_discovery_protocol_version.name]
+        )
+        Assert.assertEquals(2L, span.attributes[AttributeName.broker_discovery_candidate_count.name])
+        Assert.assertTrue((span.attributes[AttributeName.broker_discovery_total_duration_ms.name] as Long) >= 0L)
+    }
+
+    @Test
+    fun testDiscoveryLatencyTelemetry_flightOn_forceBrokerRediscoverySuccessAndErrors() {
+        setDiscoveryLatencyTelemetryFlight(true)
+        val spanFactory = CapturingSpanFactory(SpanName.BrokerDiscoveryClientDiscovery.name)
+        OTelUtility.setSpanFactory(spanFactory)
+
+        // 1. Success with protocol version "2"
+        val successClient = BrokerDiscoveryClient(
+            brokerCandidates = setOf(prodMicrosoftAuthenticator),
+            getActiveBrokerFromAccountManager = { null },
+            ipcStrategy = createIpcStrategy {
+                createSuccessBundle(
+                    prodMicrosoftAuthenticator,
+                    protocolVersion = BrokerDiscoveryTelemetryConstants.PROTOCOL_VERSION_V2,
+                    forceExecuted = true
+                )
+            },
+            cache = InMemoryActiveBrokerCache(),
+            isPackageInstalled = { true },
+            isValidBroker = { true }
+        )
+        Assert.assertEquals(prodMicrosoftAuthenticator, successClient.forceBrokerRediscovery(prodMicrosoftAuthenticator))
+        val successSpan = spanFactory.capturedSpans[0]
+        Assert.assertEquals(StatusCode.OK, successSpan.statusCode)
+        Assert.assertEquals(
+            BrokerDiscoveryTelemetryConstants.PROTOCOL_VERSION_V2,
+            successSpan.attributes[AttributeName.broker_discovery_protocol_version.name]
+        )
+        Assert.assertEquals(1L, successSpan.attributes[AttributeName.broker_discovery_candidate_count.name])
+
+        // 2. Success with old broker omitting protocol version key -> "unknown"
+        val oldBrokerClient = BrokerDiscoveryClient(
+            brokerCandidates = setOf(prodMicrosoftAuthenticator),
+            getActiveBrokerFromAccountManager = { null },
+            ipcStrategy = createIpcStrategy {
+                createSuccessBundle(prodMicrosoftAuthenticator, protocolVersion = null, forceExecuted = true)
+            },
+            cache = InMemoryActiveBrokerCache(),
+            isPackageInstalled = { true },
+            isValidBroker = { true }
+        )
+        Assert.assertEquals(prodMicrosoftAuthenticator, oldBrokerClient.forceBrokerRediscovery(prodMicrosoftAuthenticator))
+        val oldBrokerSpan = spanFactory.capturedSpans[1]
+        Assert.assertEquals(StatusCode.OK, oldBrokerSpan.statusCode)
+        Assert.assertEquals(
+            BrokerDiscoveryTelemetryConstants.PROTOCOL_VERSION_UNKNOWN,
+            oldBrokerSpan.attributes[AttributeName.broker_discovery_protocol_version.name]
+        )
+        Assert.assertEquals(1L, oldBrokerSpan.attributes[AttributeName.broker_discovery_candidate_count.name])
+
+        // 3. Pre-IPC rejection: PACKAGE_NOT_INSTALLED -> candidates=0L, protocol="unknown", ERROR
+        val notInstalledClient = BrokerDiscoveryClient(
+            brokerCandidates = setOf(prodMicrosoftAuthenticator),
+            getActiveBrokerFromAccountManager = { null },
+            ipcStrategy = createIpcStrategy { throw IllegalStateException("IPC should not run") },
+            cache = InMemoryActiveBrokerCache(),
+            isPackageInstalled = { false },
+            isValidBroker = { true }
+        )
+        val notInstalledEx = Assert.assertThrows(ClientException::class.java) {
+            notInstalledClient.forceBrokerRediscovery(prodMicrosoftAuthenticator)
+        }
+        Assert.assertEquals(
+            BrokerDiscoveryClient.FORCE_TRIGGER_BROKER_DISCOVERY_PACKAGE_NOT_INSTALLED,
+            notInstalledEx.errorCode
+        )
+        val notInstalledSpan = spanFactory.capturedSpans[2]
+        Assert.assertEquals(StatusCode.ERROR, notInstalledSpan.statusCode)
+        Assert.assertEquals(0, notInstalledSpan.recordedExceptionCount)
+        Assert.assertEquals(
+            BrokerDiscoveryTelemetryConstants.PROTOCOL_VERSION_UNKNOWN,
+            notInstalledSpan.attributes[AttributeName.broker_discovery_protocol_version.name]
+        )
+        Assert.assertEquals(0L, notInstalledSpan.attributes[AttributeName.broker_discovery_candidate_count.name])
+        Assert.assertEquals(
+            BrokerDiscoveryClient.FORCE_TRIGGER_BROKER_DISCOVERY_PACKAGE_NOT_INSTALLED,
+            notInstalledSpan.attributes[AttributeName.error_code.name]
+        )
+
+        // 4. Pre-IPC rejection: NOT_VALID_BROKER -> candidates=0L, protocol="unknown", ERROR
+        val invalidBrokerClient = BrokerDiscoveryClient(
+            brokerCandidates = setOf(prodMicrosoftAuthenticator),
+            getActiveBrokerFromAccountManager = { null },
+            ipcStrategy = createIpcStrategy { throw IllegalStateException("IPC should not run") },
+            cache = InMemoryActiveBrokerCache(),
+            isPackageInstalled = { true },
+            isValidBroker = { false }
+        )
+        val invalidBrokerEx = Assert.assertThrows(ClientException::class.java) {
+            invalidBrokerClient.forceBrokerRediscovery(prodMicrosoftAuthenticator)
+        }
+        Assert.assertEquals(
+            BrokerDiscoveryClient.FORCE_TRIGGER_BROKER_DISCOVERY_NOT_VALID_BROKER,
+            invalidBrokerEx.errorCode
+        )
+        val invalidBrokerSpan = spanFactory.capturedSpans[3]
+        Assert.assertEquals(StatusCode.ERROR, invalidBrokerSpan.statusCode)
+        Assert.assertEquals(0L, invalidBrokerSpan.attributes[AttributeName.broker_discovery_candidate_count.name])
+        Assert.assertEquals(
+            BrokerDiscoveryTelemetryConstants.PROTOCOL_VERSION_UNKNOWN,
+            invalidBrokerSpan.attributes[AttributeName.broker_discovery_protocol_version.name]
+        )
+
+        // 5. Post-validation IPC error: ONLY_SUPPORTS_ACCOUNT_MANAGER_ERROR_CODE -> protocol="0", candidates=1L
+        val v0ErrorClient = BrokerDiscoveryClient(
+            brokerCandidates = setOf(prodMicrosoftAuthenticator),
+            getActiveBrokerFromAccountManager = { null },
+            ipcStrategy = createIpcStrategy {
+                Bundle().apply {
+                    putSerializable(
+                        BrokerDiscoveryClient.ERROR_BUNDLE_KEY,
+                        ClientException(ONLY_SUPPORTS_ACCOUNT_MANAGER_ERROR_CODE, "v0 only")
+                    )
+                }
+            },
+            cache = InMemoryActiveBrokerCache(),
+            isPackageInstalled = { true },
+            isValidBroker = { true }
+        )
+        val v0Ex = Assert.assertThrows(ClientException::class.java) {
+            v0ErrorClient.forceBrokerRediscovery(prodMicrosoftAuthenticator)
+        }
+        Assert.assertEquals(ONLY_SUPPORTS_ACCOUNT_MANAGER_ERROR_CODE, v0Ex.errorCode)
+        val v0Span = spanFactory.capturedSpans[4]
+        Assert.assertEquals(StatusCode.ERROR, v0Span.statusCode)
+        Assert.assertEquals(0, v0Span.recordedExceptionCount)
+        Assert.assertEquals(
+            BrokerDiscoveryTelemetryConstants.PROTOCOL_VERSION_V0,
+            v0Span.attributes[AttributeName.broker_discovery_protocol_version.name]
+        )
+        Assert.assertEquals(1L, v0Span.attributes[AttributeName.broker_discovery_candidate_count.name])
+        Assert.assertEquals(
+            ONLY_SUPPORTS_ACCOUNT_MANAGER_ERROR_CODE,
+            v0Span.attributes[AttributeName.error_code.name]
+        )
+
+        // 6. Post-validation IPC error: OPERATION_NOT_SUPPORTED -> protocol="unknown", candidates=1L
+        val unsupportedClient = BrokerDiscoveryClient(
+            brokerCandidates = setOf(prodMicrosoftAuthenticator),
+            getActiveBrokerFromAccountManager = { null },
+            ipcStrategy = createIpcStrategy {
+                createSuccessBundle(prodMicrosoftAuthenticator, protocolVersion = null, forceExecuted = false)
+            },
+            cache = InMemoryActiveBrokerCache(),
+            isPackageInstalled = { true },
+            isValidBroker = { true }
+        )
+        val unsupportedEx = Assert.assertThrows(ClientException::class.java) {
+            unsupportedClient.forceBrokerRediscovery(prodMicrosoftAuthenticator)
+        }
+        Assert.assertEquals(
+            BrokerDiscoveryClient.FORCE_TRIGGER_BROKER_DISCOVERY_RESULT_OPERATION_NOT_SUPPORTED,
+            unsupportedEx.errorCode
+        )
+        val unsupportedSpan = spanFactory.capturedSpans[5]
+        Assert.assertEquals(StatusCode.ERROR, unsupportedSpan.statusCode)
+        Assert.assertEquals(
+            BrokerDiscoveryTelemetryConstants.PROTOCOL_VERSION_UNKNOWN,
+            unsupportedSpan.attributes[AttributeName.broker_discovery_protocol_version.name]
+        )
+        Assert.assertEquals(1L, unsupportedSpan.attributes[AttributeName.broker_discovery_candidate_count.name])
+        Assert.assertEquals(
+            BrokerDiscoveryClient.FORCE_TRIGGER_BROKER_DISCOVERY_RESULT_OPERATION_NOT_SUPPORTED,
+            unsupportedSpan.attributes[AttributeName.error_code.name]
+        )
+    }
+
+    @Test
+    fun testDiscoveryLatencyTelemetry_flightOn_unexpectedThrowableEscapeOnCacheAndAccountManagerPaths() {
+        setDiscoveryLatencyTelemetryFlight(true)
+        val spanFactory = CapturingSpanFactory(SpanName.BrokerDiscoveryClientDiscovery.name)
+        OTelUtility.setSpanFactory(spanFactory)
+
+        // 1. Pre-IPC cache read exception -> protocol="unknown", candidates=0L, ERROR, exact Throwable rethrown
+        val readFailure = IllegalStateException("cache read failed for user@contoso.com")
+        val failingReadCache = object : InMemoryActiveBrokerCache() {
+            override fun getCachedActiveBroker(): BrokerData? = throw readFailure
+        }
+        val readFailClient = BrokerDiscoveryClient(
+            brokerCandidates = setOf(prodMicrosoftAuthenticator, prodCompanyPortal),
+            getActiveBrokerFromAccountManager = { null },
+            ipcStrategy = createIpcStrategy { null },
+            cache = failingReadCache,
+            isPackageInstalled = { true },
+            isValidBroker = { true }
+        )
+        val caughtRead = Assert.assertThrows(IllegalStateException::class.java) {
+            readFailClient.getActiveBroker(shouldSkipCache = false)
+        }
+        Assert.assertSame(readFailure, caughtRead)
+        val readSpan = spanFactory.capturedSpans[0]
+        Assert.assertEquals(StatusCode.ERROR, readSpan.statusCode)
+        Assert.assertEquals(0, readSpan.recordedExceptionCount)
+        Assert.assertEquals(
+            BrokerDiscoveryTelemetryConstants.PROTOCOL_VERSION_UNKNOWN,
+            readSpan.attributes[AttributeName.broker_discovery_protocol_version.name]
+        )
+        Assert.assertEquals(0L, readSpan.attributes[AttributeName.broker_discovery_candidate_count.name])
+
+        // 2. Post-IPC cache write exception -> protocol="unknown", candidates=2L, ERROR
+        val writeFailure = IllegalStateException("cache write failed")
+        val failingWriteCache = object : InMemoryActiveBrokerCache() {
+            override fun setCachedActiveBroker(brokerData: BrokerData) = throw writeFailure
+        }
+        val writeFailClient = BrokerDiscoveryClient(
+            brokerCandidates = setOf(prodMicrosoftAuthenticator, prodCompanyPortal),
+            getActiveBrokerFromAccountManager = { null },
+            ipcStrategy = createIpcStrategy {
+                createSuccessBundle(
+                    prodMicrosoftAuthenticator,
+                    protocolVersion = BrokerDiscoveryTelemetryConstants.PROTOCOL_VERSION_V2
+                )
+            },
+            cache = failingWriteCache,
+            isPackageInstalled = { true },
+            isValidBroker = { true }
+        )
+        val caughtWrite = Assert.assertThrows(IllegalStateException::class.java) {
+            writeFailClient.getActiveBroker(shouldSkipCache = true)
+        }
+        Assert.assertSame(writeFailure, caughtWrite)
+        val writeSpan = spanFactory.capturedSpans[1]
+        Assert.assertEquals(StatusCode.ERROR, writeSpan.statusCode)
+        Assert.assertEquals(
+            BrokerDiscoveryTelemetryConstants.PROTOCOL_VERSION_UNKNOWN,
+            writeSpan.attributes[AttributeName.broker_discovery_protocol_version.name]
+        )
+        Assert.assertEquals(2L, writeSpan.attributes[AttributeName.broker_discovery_candidate_count.name])
+
+        // 3. Post-IPC AccountManager fallback exception -> protocol="account_manager", candidates=2L, ERROR
+        val amFailure = IllegalStateException("AccountManager unavailable")
+        val amFailClient = BrokerDiscoveryClient(
+            brokerCandidates = setOf(prodMicrosoftAuthenticator, prodCompanyPortal),
+            getActiveBrokerFromAccountManager = { throw amFailure },
+            ipcStrategy = createIpcStrategy { null },
+            cache = InMemoryActiveBrokerCache(),
+            isPackageInstalled = { true },
+            isValidBroker = { true }
+        )
+        val caughtAm = Assert.assertThrows(IllegalStateException::class.java) {
+            amFailClient.getActiveBrokerWithInMemoryCache(null)
+        }
+        Assert.assertSame(amFailure, caughtAm)
+        val amSpan = spanFactory.capturedSpans[2]
+        Assert.assertEquals(StatusCode.ERROR, amSpan.statusCode)
+        Assert.assertEquals(0, amSpan.recordedExceptionCount)
+        Assert.assertEquals(
+            BrokerDiscoveryTelemetryConstants.PROTOCOL_VERSION_ACCOUNT_MANAGER,
+            amSpan.attributes[AttributeName.broker_discovery_protocol_version.name]
+        )
+        Assert.assertEquals(2L, amSpan.attributes[AttributeName.broker_discovery_candidate_count.name])
+    }
+
+    @Test
+    fun testDiscoveryLatencyTelemetry_activeAttemptRollbackStopsSubsequentSpansImmediately() {
+        val spanFactory = CapturingSpanFactory(SpanName.BrokerDiscoveryClientDiscovery.name)
+        OTelUtility.setSpanFactory(spanFactory)
+
+        val client = BrokerDiscoveryClient(
+            brokerCandidates = setOf(prodMicrosoftAuthenticator),
+            getActiveBrokerFromAccountManager = { null },
+            ipcStrategy = createIpcStrategy {
+                createSuccessBundle(
+                    prodMicrosoftAuthenticator,
+                    protocolVersion = BrokerDiscoveryTelemetryConstants.PROTOCOL_VERSION_V2
+                )
+            },
+            cache = InMemoryActiveBrokerCache(),
+            isPackageInstalled = { true },
+            isValidBroker = { true }
+        )
+
+        setDiscoveryLatencyTelemetryFlight(true)
+        Assert.assertEquals(prodMicrosoftAuthenticator, client.getActiveBroker(shouldSkipCache = true))
+        Assert.assertEquals(1, spanFactory.capturedSpans.size)
+
+        // Disabling the flight mid-session immediately stops emission on subsequent calls.
+        setDiscoveryLatencyTelemetryFlight(false)
+        Assert.assertEquals(prodMicrosoftAuthenticator, client.getActiveBroker(shouldSkipCache = true))
+        Assert.assertEquals(1, spanFactory.capturedSpans.size)
+    }
+
+    @Test
+    fun testDiscoveryLatencyTelemetry_strictPiiExclusionAcrossSuccessAndErrorPaths() {
+        setDiscoveryLatencyTelemetryFlight(true)
+        val spanFactory = CapturingSpanFactory(SpanName.BrokerDiscoveryClientDiscovery.name)
+        OTelUtility.setSpanFactory(spanFactory)
+
+        val piiEmail = "alice@contoso.com"
+        val piiTenant = "9188040d-6c67-4c5b-b112-36a304b66dad"
+        val piiToken = "eyJhbGciOiJSUzI1NiJ9.secret.signature"
+        val allowedAttributeKeys = setOf(
+            AttributeName.broker_discovery_protocol_version.name,
+            AttributeName.broker_discovery_candidate_count.name,
+            AttributeName.broker_discovery_total_duration_ms.name,
+            AttributeName.error_code.name
+        )
+
+        // Success path with untrusted PII-laden protocol version string in IPC bundle
+        val successClient = BrokerDiscoveryClient(
+            brokerCandidates = setOf(prodMicrosoftAuthenticator),
+            getActiveBrokerFromAccountManager = { null },
+            ipcStrategy = createIpcStrategy {
+                createSuccessBundle(
+                    prodMicrosoftAuthenticator,
+                    protocolVersion = "$piiEmail|$piiTenant|$piiToken|${prodMicrosoftAuthenticator.signingCertificateThumbprint}"
+                )
+            },
+            cache = InMemoryActiveBrokerCache(),
+            isPackageInstalled = { true },
+            isValidBroker = { true }
+        )
+        Assert.assertEquals(prodMicrosoftAuthenticator, successClient.getActiveBroker(shouldSkipCache = true))
+
+        // Error path with PII in exception message
+        val errorClient = BrokerDiscoveryClient(
+            brokerCandidates = setOf(prodMicrosoftAuthenticator),
+            getActiveBrokerFromAccountManager = { null },
+            ipcStrategy = createIpcStrategy {
+                Bundle().apply {
+                    putSerializable(
+                        BrokerDiscoveryClient.ERROR_BUNDLE_KEY,
+                        ClientException(
+                            BrokerDiscoveryClient.FORCE_TRIGGER_BROKER_DISCOVERY_RESULT_OPERATION_DISABLED,
+                            "Sensitive failure: $piiEmail $piiTenant $piiToken ${prodMicrosoftAuthenticator.signingCertificateThumbprint}"
+                        )
+                    )
+                }
+            },
+            cache = InMemoryActiveBrokerCache(),
+            isPackageInstalled = { true },
+            isValidBroker = { true }
+        )
+        Assert.assertThrows(ClientException::class.java) {
+            errorClient.forceBrokerRediscovery(prodMicrosoftAuthenticator)
+        }
+
+        Assert.assertEquals(2, spanFactory.capturedSpans.size)
+        spanFactory.capturedSpans.forEach { span ->
+            Assert.assertEquals(0, span.recordedExceptionCount)
+            Assert.assertTrue(
+                "Only allowed non-PII attributes may be emitted; found ${span.attributes.keys}",
+                allowedAttributeKeys.containsAll(span.attributes.keys)
+            )
+            span.attributes.values.forEach { value ->
+                val serialized = value?.toString().orEmpty()
+                Assert.assertFalse("UPN must never appear in telemetry", serialized.contains(piiEmail))
+                Assert.assertFalse("Tenant ID must never appear in telemetry", serialized.contains(piiTenant))
+                Assert.assertFalse("Token must never appear in telemetry", serialized.contains(piiToken))
+                Assert.assertFalse(
+                    "Broker thumbprint must never appear in telemetry",
+                    serialized.contains(prodMicrosoftAuthenticator.signingCertificateThumbprint)
+                )
+            }
         }
     }
 }

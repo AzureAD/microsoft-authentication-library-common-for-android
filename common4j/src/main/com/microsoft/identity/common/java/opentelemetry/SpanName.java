@@ -47,6 +47,8 @@ public enum SpanName {
     Passthrough,
     BrokerOperationRequestDispatcher,
     BrokerDiscoveryManagerPerformDiscoveryProcess,
+    BrokerDiscoveryManagerGetActiveBroker,
+    BrokerDiscoveryClientDiscovery,
     Fido,
     BrokerAccountServiceRemoveAccounts,
     AcquirePrtUsingTransferToken,
