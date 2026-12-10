@@ -28,7 +28,60 @@ When enabled, cloud-specific endpoint selection uses validated cloud metadata. W
 
 ## Production monitoring
 
-The existing operation-outcome span event records bounded outcomes when tracing is available. It contains no host, token, authorization response, or user identifier. Correlate these outcomes with interactive-authentication success and error trends in approved host telemetry. Telemetry availability varies by consumer; absence of events does not prove absence of failures. Baselines, rollout cohorts, thresholds, and approvals remain in the linked corp-gated work item rather than this public document.
+The `CloudEndpointSelection` span event records only `allowed`, `rejected`, or `metadata_unavailable` when tracing is available. It contains no host, token, authorization response, or user identifier. The Broker span exporter flattens the event's `operation_outcome` attribute as `event_CloudEndpointSelectionoperation_outcome` on the parent span row; the unprefixed `operation_outcome` column is a different attribute. Run these read-only queries in the approved Android Broker telemetry database. Other consumers need their own telemetry validation.
+
+First confirm that ingestion exposes the event property. An empty result means the field is not yet present, **not** that no requests failed:
+
+```kql
+android_spans
+| getschema
+| where ColumnName == "event_CloudEndpointSelectionoperation_outcome"
+| project ColumnName, DataType
+```
+
+Once an updated consumer has emitted a known event and the field is available, count the observed outcomes by hour and Broker version:
+
+```kql
+android_spans
+| where EventInfo_Time >= ago(6h)
+| extend cloud_outcome = tostring(column_ifexists(
+    "event_CloudEndpointSelectionoperation_outcome", ""))
+| where cloud_outcome in ("allowed", "rejected", "metadata_unavailable")
+| summarize observed = count() by hour = bin(EventInfo_Time, 1h),
+          cloud_outcome, broker_version
+| order by hour asc
+```
+
+**Illustrative rows only (fabricated, not production measurements):**
+
+| hour (UTC) | cloud_outcome | broker_version | observed |
+|---|---|---|---:|
+| 2099-01-01 12:00 | allowed | example-version | 4 |
+| 2099-01-01 12:00 | rejected | example-version | 1 |
+| 2099-01-01 12:00 | metadata_unavailable | example-version | 2 |
+
+Compare authentication health within the **same** emitting app and Broker-version cohort, using completed UTC days from the existing aggregated views:
+
+```kql
+let start = startofday(ago(7d));
+let finish = startofday(now());
+let all = InteractiveAuthStatsAllRequests
+    | where EventInfo_Time >= start and EventInfo_Time < finish
+    | summarize attempts = sum(countRequests) by day = EventInfo_Time,
+              broker_version, active_broker_package_name;
+let ok = InteractiveAuthStatsRequestsWithoutError
+    | where EventInfo_Time >= start and EventInfo_Time < finish
+    | summarize ok_spans = sum(countRequests) by day = EventInfo_Time,
+              broker_version, active_broker_package_name;
+all
+| join kind=leftouter ok on day, broker_version, active_broker_package_name
+| extend ok_spans = coalesce(ok_spans, tolong(0))
+| project day, broker_version, active_broker_package_name, attempts,
+          ok_span_pct = round(100.0 * ok_spans / attempts, 2)
+| order by day asc, broker_version asc
+```
+
+**Illustrative row only (fabricated):** `day=2099-01-01`, `broker_version=example-version`, `active_broker_package_name=example-app`, `attempts=100`, `ok_span_pct=95.0`. This is a sampled-span diagnostic, not a sign-in success rate or an approved threshold. Match the released Common dependency to the consumer version before comparing cohorts. Outcome events do not establish flight-OFF population or coverage of all SDK consumers; zero events do not prove that validation ran or that sign-in is healthy. Baselines, rollout cohorts, thresholds, and approvals remain in the linked corp-gated work item rather than this public document.
 
 ## Rollout and rollback
 
@@ -43,4 +96,4 @@ Complete only after the owner confirms supported sign-ins, consumer versions, mo
 ## Evidence and decisions
 
 - [AB#3824049](https://dev.azure.com/IdentityDivision/Engineering/_workitems/edit/3824049) is the restricted source for case-specific evidence, rollout approval, and follow-up decisions.
-- The draft PR and CI results provide code and automated-test evidence; they are not production sign-off.
+- The PR and CI results provide code and automated-test evidence; they are not production sign-off.
