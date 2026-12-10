@@ -34,8 +34,6 @@ import com.microsoft.identity.common.internal.ui.webview.switchbrowser.SwitchBro
 import com.microsoft.identity.common.java.exception.BaseException
 import com.microsoft.identity.common.java.exception.ClientException
 import com.microsoft.identity.common.java.exception.ErrorStrings
-import com.microsoft.identity.common.java.flighting.CommonFlight
-import com.microsoft.identity.common.java.flighting.CommonFlightsManager
 import com.microsoft.identity.common.java.opentelemetry.AttributeName
 import com.microsoft.identity.common.java.opentelemetry.OTelUtility
 import com.microsoft.identity.common.java.opentelemetry.SerializableSpanContext
@@ -225,14 +223,12 @@ class SwitchBrowserActivity : FragmentActivity() {
 
     private fun getLaunchStrategy(): BrowserLaunchStrategy {
         val methodTag = "$TAG:getLaunchStrategy"
-        val isAuthTabFlightEnabled = CommonFlightsManager.getFlightsProvider(0)
-            .isFlightEnabled(CommonFlight.ENABLE_AUTH_TAB_FOR_SWITCH_BROWSER)
         val extras = this.intent.extras ?: Bundle()
         val browserPackageName = extras.getString(BROWSER_PACKAGE_NAME).orEmpty()
         val isAuthTabSupported = AuthTabStrategyProvider.isAuthTabSupported(this, browserPackageName)
         Logger.info(
             methodTag,
-            "Auth Tab decision inputs: flightEnabled=$isAuthTabFlightEnabled, " +
+            "Auth Tab decision inputs: " +
                 "browserPackagePresent=${browserPackageName.isNotBlank()}, " +
                 "isAuthTabSupported=$isAuthTabSupported, " +
                 "browserPackage=$browserPackageName"
@@ -250,7 +246,7 @@ class SwitchBrowserActivity : FragmentActivity() {
             isAuthTabSupported
         )
 
-        val authTabStrategy = if (isAuthTabFlightEnabled && browserPackageName.isNotBlank() && isAuthTabSupported) {
+        val authTabStrategy = if (browserPackageName.isNotBlank() && isAuthTabSupported) {
             AuthTabStrategyProvider.createStrategy(this, ::onAuthTabResult)
         } else {
             null

@@ -1,5 +1,6 @@
 vNext
 ----------
+- [PATCH] Retire the EnableAuthTabForSwitchBrowser flight; Switch Browser uses Auth Tab when the browser package is nonblank, supported and a registered provider returns a strategy, otherwise Custom Tabs, Fixes AB#3848505
 - [MINOR] Enforce direct Android log checks for Common production sources.
 - [MINOR] Route Common production Android logs through existing loggers.
 - [MINOR] Add Samsung Internet Browser signing identities to AppRegistry behind default-off EnableSamsungBrowserSso, Fixes AB#3825751
