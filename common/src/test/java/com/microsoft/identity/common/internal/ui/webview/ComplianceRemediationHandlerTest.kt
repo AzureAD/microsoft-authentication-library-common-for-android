@@ -136,7 +136,7 @@ class ComplianceRemediationHandlerTest {
 
         verify(launcher, times(1)).launch(argThat {
             action == Intent.ACTION_VIEW && `package` == COMPANY_PORTAL_APP_PACKAGE_NAME &&
-                dataString == "intune-remediation://compliance"
+                dataString == "intune-remediation://re-wpj"
         })
         verify(webView, times(1)).stopLoading()
         verifyNoInteractions(recheck, errors)

@@ -393,7 +393,7 @@ internal class ComplianceRemediationHandler(
         private const val ANDROID_RESULT_CANCELED = "canceled"
         private const val ANDROID_RESULT_OTHER = "other"
 
-        /** Proposed dedicated compliance entry point; Intune launch/return agreement remains pending. */
-        private const val COMPLIANCE_REMEDIATION_URI = "intune-remediation://compliance"
+        // TODO: Restore intune-remediation://compliance before PR; re-WPJ is for local testing only.
+        private const val COMPLIANCE_REMEDIATION_URI = "intune-remediation://re-wpj"
     }
 }
