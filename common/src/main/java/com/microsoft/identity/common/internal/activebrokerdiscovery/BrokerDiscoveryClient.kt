@@ -36,6 +36,7 @@ import com.microsoft.identity.common.internal.cache.IClientActiveBrokerCache
 import com.microsoft.identity.common.java.exception.BaseException
 import com.microsoft.identity.common.java.exception.ClientException
 import com.microsoft.identity.common.java.exception.ClientException.ONLY_SUPPORTS_ACCOUNT_MANAGER_ERROR_CODE
+import com.microsoft.identity.common.java.exception.ErrorStrings
 import com.microsoft.identity.common.java.flighting.CommonFlight
 import com.microsoft.identity.common.java.flighting.CommonFlightsManager
 import com.microsoft.identity.common.java.interfaces.IPlatformComponents
@@ -303,6 +304,20 @@ class BrokerDiscoveryClient(private val brokerCandidates: Set<BrokerData>,
         }.getOrDefault(false)
     }
 
+    private fun sanitizeTelemetryErrorCode(errorCode: String?): String? {
+        return when (errorCode) {
+            FORCE_TRIGGER_BROKER_DISCOVERY_RESULT_OPERATION_NOT_SUPPORTED,
+            FORCE_TRIGGER_BROKER_DISCOVERY_RESULT_OPERATION_DISABLED,
+            FORCE_TRIGGER_BROKER_DISCOVERY_PACKAGE_NOT_INSTALLED,
+            FORCE_TRIGGER_BROKER_DISCOVERY_NOT_VALID_BROKER,
+            FORCE_TRIGGER_BROKER_DISCOVERY_RESULT_UNEXPECTED_ERROR,
+            ONLY_SUPPORTS_ACCOUNT_MANAGER_ERROR_CODE,
+            ClientException.ACCOUNT_MANAGER_FAILED,
+            ErrorStrings.UNAUTHORIZED_CLIENT -> errorCode
+            else -> null
+        }
+    }
+
     private fun <T> executeWithDiscoveryTelemetry(
         block: (DiscoveryTelemetryRecorder?) -> T
     ): T {
@@ -324,12 +339,12 @@ class BrokerDiscoveryClient(private val brokerCandidates: Set<BrokerData>,
             runCatching { span?.setStatus(StatusCode.OK) }
             return result
         } catch (t: Throwable) {
-            runCatching {
-                span?.setStatus(StatusCode.ERROR)
-                if (t is BaseException) {
-                    val errorCode = t.errorCode
-                    if (!errorCode.isNullOrEmpty()) {
-                        span?.setAttribute(AttributeName.error_code.name, errorCode)
+            runCatching { span?.setStatus(StatusCode.ERROR) }
+            if (t is BaseException) {
+                val sanitizedErrorCode = sanitizeTelemetryErrorCode(t.errorCode)
+                if (sanitizedErrorCode != null) {
+                    runCatching {
+                        span?.setAttribute(AttributeName.error_code.name, sanitizedErrorCode)
                     }
                 }
             }

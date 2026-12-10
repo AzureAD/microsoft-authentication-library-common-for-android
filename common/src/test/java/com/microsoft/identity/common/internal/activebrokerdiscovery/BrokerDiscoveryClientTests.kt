@@ -1233,13 +1233,26 @@ class BrokerDiscoveryClientTests {
     }
 
     private class CapturingSpanFactory(
-        private val targetName: String
+        private val targetName: String,
+        private val throwOnCreate: Boolean = false,
+        private val throwOnSetStatus: Boolean = false,
+        private val throwOnSetAttribute: Boolean = false,
+        private val throwOnEnd: Boolean = false
     ) : IOTelSpanFactory {
         private val delegate = DefaultOTelSpanFactory()
         val capturedSpans: MutableList<RecordingSpan> = mutableListOf()
+        var createAttemptCount: Int = 0
 
         private fun capture(): RecordingSpan {
-            val span = RecordingSpan()
+            createAttemptCount++
+            if (throwOnCreate) {
+                throw RuntimeException("Simulated OTel createSpan failure")
+            }
+            val span = RecordingSpan(
+                throwOnSetStatus = throwOnSetStatus,
+                throwOnSetAttribute = throwOnSetAttribute,
+                throwOnEnd = throwOnEnd
+            )
             synchronized(capturedSpans) {
                 capturedSpans.add(span)
             }
@@ -1267,14 +1280,24 @@ class BrokerDiscoveryClientTests {
             )
     }
 
-    private class RecordingSpan : Span {
+    private class RecordingSpan(
+        private val throwOnSetStatus: Boolean = false,
+        private val throwOnSetAttribute: Boolean = false,
+        private val throwOnEnd: Boolean = false
+    ) : Span {
         val attributes: MutableMap<String, Any?> = LinkedHashMap()
         var statusCode: StatusCode = StatusCode.UNSET
         var statusDescription: String = ""
+        var statusAttemptCount: Int = 0
+        var attributeAttemptCount: Int = 0
         var endCount: Int = 0
         var recordedExceptionCount: Int = 0
 
         override fun <T : Any?> setAttribute(key: AttributeKey<T>, value: T?): Span {
+            attributeAttemptCount++
+            if (throwOnSetAttribute) {
+                throw RuntimeException("Simulated OTel setAttribute failure for ${key.key}")
+            }
             attributes[key.key] = value
             return this
         }
@@ -1289,6 +1312,10 @@ class BrokerDiscoveryClientTests {
         ): Span = this
 
         override fun setStatus(statusCode: StatusCode, description: String): Span {
+            statusAttemptCount++
+            if (throwOnSetStatus) {
+                throw RuntimeException("Simulated OTel setStatus failure")
+            }
             this.statusCode = statusCode
             this.statusDescription = description
             return this
@@ -1303,6 +1330,9 @@ class BrokerDiscoveryClientTests {
 
         override fun end() {
             endCount++
+            if (throwOnEnd) {
+                throw RuntimeException("Simulated OTel end failure")
+            }
         }
 
         override fun end(timestamp: Long, unit: TimeUnit) {
@@ -1991,7 +2021,7 @@ class BrokerDiscoveryClientTests {
         )
         Assert.assertEquals(prodMicrosoftAuthenticator, successClient.getActiveBroker(shouldSkipCache = true))
 
-        // Error path with PII in exception message
+        // Error path with allowlisted error code and PII in exception message
         val errorClient = BrokerDiscoveryClient(
             brokerCandidates = setOf(prodMicrosoftAuthenticator),
             getActiveBrokerFromAccountManager = { null },
@@ -2013,8 +2043,109 @@ class BrokerDiscoveryClientTests {
         Assert.assertThrows(ClientException::class.java) {
             errorClient.forceBrokerRediscovery(prodMicrosoftAuthenticator)
         }
+        Assert.assertEquals(
+            BrokerDiscoveryClient.FORCE_TRIGGER_BROKER_DISCOVERY_RESULT_OPERATION_DISABLED,
+            spanFactory.capturedSpans[1].attributes[AttributeName.error_code.name]
+        )
 
-        Assert.assertEquals(2, spanFactory.capturedSpans.size)
+        // Error path with PII-like untrusted IPC-supplied errorCode in addition to PII message -> error_code omitted
+        val piiErrorCode =
+            "$piiEmail|$piiTenant|$piiToken|${prodMicrosoftAuthenticator.signingCertificateThumbprint}"
+        val untrustedPiiCodeException = ClientException(
+            piiErrorCode,
+            "Sensitive failure: $piiEmail $piiTenant $piiToken"
+        )
+        val piiErrorCodeClient = BrokerDiscoveryClient(
+            brokerCandidates = setOf(prodMicrosoftAuthenticator),
+            getActiveBrokerFromAccountManager = { null },
+            ipcStrategy = createIpcStrategy {
+                Bundle().apply {
+                    putSerializable(BrokerDiscoveryClient.ERROR_BUNDLE_KEY, untrustedPiiCodeException)
+                }
+            },
+            cache = InMemoryActiveBrokerCache(),
+            isPackageInstalled = { true },
+            isValidBroker = { true }
+        )
+        val caughtPiiCodeEx = Assert.assertThrows(ClientException::class.java) {
+            piiErrorCodeClient.forceBrokerRediscovery(prodMicrosoftAuthenticator)
+        }
+        Assert.assertSame(untrustedPiiCodeException, caughtPiiCodeEx)
+        val piiCodeSpan = spanFactory.capturedSpans[2]
+        Assert.assertEquals(StatusCode.ERROR, piiCodeSpan.statusCode)
+        Assert.assertFalse(
+            "Untrusted IPC errorCode must be omitted from AttributeName.error_code",
+            piiCodeSpan.attributes.containsKey(AttributeName.error_code.name)
+        )
+
+        // Error path with arbitrary unknown non-PII IPC-supplied errorCode -> error_code omitted
+        val unknownCodeException = ClientException("ARBITRARY_UNTRUSTED_IPC_ERROR", "unknown error")
+        val unknownCodeClient = BrokerDiscoveryClient(
+            brokerCandidates = setOf(prodMicrosoftAuthenticator),
+            getActiveBrokerFromAccountManager = { null },
+            ipcStrategy = createIpcStrategy {
+                Bundle().apply {
+                    putSerializable(BrokerDiscoveryClient.ERROR_BUNDLE_KEY, unknownCodeException)
+                }
+            },
+            cache = InMemoryActiveBrokerCache(),
+            isPackageInstalled = { true },
+            isValidBroker = { true }
+        )
+        val caughtUnknownCodeEx = Assert.assertThrows(ClientException::class.java) {
+            unknownCodeClient.forceBrokerRediscovery(prodMicrosoftAuthenticator)
+        }
+        Assert.assertSame(unknownCodeException, caughtUnknownCodeEx)
+        val unknownCodeSpan = spanFactory.capturedSpans[3]
+        Assert.assertEquals(StatusCode.ERROR, unknownCodeSpan.statusCode)
+        Assert.assertFalse(
+            "Unknown IPC errorCode must be omitted from AttributeName.error_code",
+            unknownCodeSpan.attributes.containsKey(AttributeName.error_code.name)
+        )
+
+        // Allowlisted static discovery error codes (UNAUTHORIZED_CLIENT, ACCOUNT_MANAGER_FAILED) are preserved
+        val unauthorizedClient = BrokerDiscoveryClient(
+            brokerCandidates = setOf(prodMicrosoftAuthenticator),
+            getActiveBrokerFromAccountManager = { null },
+            ipcStrategy = createIpcStrategy {
+                Bundle().apply {
+                    putSerializable(
+                        BrokerDiscoveryClient.ERROR_BUNDLE_KEY,
+                        ClientException(ErrorStrings.UNAUTHORIZED_CLIENT, "caller not allowed: $piiEmail")
+                    )
+                }
+            },
+            cache = InMemoryActiveBrokerCache(),
+            isPackageInstalled = { true },
+            isValidBroker = { true }
+        )
+        Assert.assertThrows(ClientException::class.java) {
+            unauthorizedClient.forceBrokerRediscovery(prodMicrosoftAuthenticator)
+        }
+        Assert.assertEquals(
+            ErrorStrings.UNAUTHORIZED_CLIENT,
+            spanFactory.capturedSpans[4].attributes[AttributeName.error_code.name]
+        )
+
+        val amFailedClient = BrokerDiscoveryClient(
+            brokerCandidates = setOf(prodMicrosoftAuthenticator),
+            getActiveBrokerFromAccountManager = {
+                throw ClientException(ClientException.ACCOUNT_MANAGER_FAILED, "AM failed for $piiEmail")
+            },
+            ipcStrategy = createIpcStrategy { null },
+            cache = InMemoryActiveBrokerCache(),
+            isPackageInstalled = { true },
+            isValidBroker = { true }
+        )
+        Assert.assertThrows(ClientException::class.java) {
+            amFailedClient.getActiveBroker(shouldSkipCache = false)
+        }
+        Assert.assertEquals(
+            ClientException.ACCOUNT_MANAGER_FAILED,
+            spanFactory.capturedSpans[5].attributes[AttributeName.error_code.name]
+        )
+
+        Assert.assertEquals(6, spanFactory.capturedSpans.size)
         spanFactory.capturedSpans.forEach { span ->
             Assert.assertEquals(0, span.recordedExceptionCount)
             Assert.assertTrue(
@@ -2032,5 +2163,125 @@ class BrokerDiscoveryClientTests {
                 )
             }
         }
+    }
+
+    private fun verifyOtelFaultInjectionResilience(
+        throwOnCreate: Boolean = false,
+        throwOnSetStatus: Boolean = false,
+        throwOnSetAttribute: Boolean = false,
+        throwOnEnd: Boolean = false
+    ) {
+        setDiscoveryLatencyTelemetryFlight(true)
+        val spanFactory = CapturingSpanFactory(
+            targetName = SpanName.BrokerDiscoveryClientDiscovery.name,
+            throwOnCreate = throwOnCreate,
+            throwOnSetStatus = throwOnSetStatus,
+            throwOnSetAttribute = throwOnSetAttribute,
+            throwOnEnd = throwOnEnd
+        )
+        OTelUtility.setSpanFactory(spanFactory)
+
+        // 1. Success path: discovery executes once, returns broker, preserves telemetry callbacks, and attempts end()
+        val successIpcCalls = AtomicInteger(0)
+        val lockAcquiredCount = AtomicInteger(0)
+        val queryFinishCount = AtomicInteger(0)
+        val callback = object : IBrokerDiscoveryClientTelemetryCallback {
+            override fun onLockAcquired(durationInNanoSeconds: Long) {
+                lockAcquiredCount.incrementAndGet()
+            }
+
+            override fun onReadFromCache(durationInNanoSeconds: Long) {}
+            override fun onFinishCheckingIfPackageIsInstalled(durationInNanoSeconds: Long) {}
+            override fun onFinishCheckingIfValidBroker(durationInNanoSeconds: Long) {}
+            override fun onFinishCheckingIfSupportedByTargetedBroker(durationInNanoSeconds: Long) {}
+            override fun onFinishQueryingResultFromBroker(durationInNanoSeconds: Long) {
+                queryFinishCount.incrementAndGet()
+            }
+
+            override fun onUseAccountManager() {}
+        }
+
+        val successClient = BrokerDiscoveryClient(
+            brokerCandidates = setOf(prodMicrosoftAuthenticator),
+            getActiveBrokerFromAccountManager = { throw IllegalStateException("AM should not be called") },
+            ipcStrategy = createIpcStrategy {
+                successIpcCalls.incrementAndGet()
+                createSuccessBundle(
+                    prodMicrosoftAuthenticator,
+                    protocolVersion = BrokerDiscoveryTelemetryConstants.PROTOCOL_VERSION_V2
+                )
+            },
+            cache = InMemoryActiveBrokerCache(),
+            isPackageInstalled = { true },
+            isValidBroker = { true }
+        )
+
+        val result = successClient.getActiveBroker(shouldSkipCache = true, telemetryCallback = callback)
+        Assert.assertEquals(prodMicrosoftAuthenticator, result)
+        Assert.assertEquals("Discovery IPC must execute exactly once", 1, successIpcCalls.get())
+        Assert.assertEquals("onLockAcquired callback must fire once", 1, lockAcquiredCount.get())
+        Assert.assertEquals("onFinishQueryingResultFromBroker callback must fire once", 1, queryFinishCount.get())
+
+        // 2. Error path: discovery executes once, exact original exception is preserved, and attempts end()
+        val errorIpcCalls = AtomicInteger(0)
+        val originalException = ClientException(
+            BrokerDiscoveryClient.FORCE_TRIGGER_BROKER_DISCOVERY_RESULT_OPERATION_DISABLED,
+            "simulated disabled"
+        )
+        val errorClient = BrokerDiscoveryClient(
+            brokerCandidates = setOf(prodMicrosoftAuthenticator),
+            getActiveBrokerFromAccountManager = { null },
+            ipcStrategy = createIpcStrategy {
+                errorIpcCalls.incrementAndGet()
+                Bundle().apply {
+                    putSerializable(BrokerDiscoveryClient.ERROR_BUNDLE_KEY, originalException)
+                }
+            },
+            cache = InMemoryActiveBrokerCache(),
+            isPackageInstalled = { true },
+            isValidBroker = { true }
+        )
+
+        val caught = Assert.assertThrows(ClientException::class.java) {
+            errorClient.forceBrokerRediscovery(prodMicrosoftAuthenticator)
+        }
+        Assert.assertSame("Original exception instance must be preserved", originalException, caught)
+        Assert.assertEquals("Error path IPC must execute exactly once", 1, errorIpcCalls.get())
+
+        Assert.assertEquals(2, spanFactory.createAttemptCount)
+        if (throwOnCreate) {
+            Assert.assertTrue(spanFactory.capturedSpans.isEmpty())
+        } else {
+            Assert.assertEquals(2, spanFactory.capturedSpans.size)
+            spanFactory.capturedSpans.forEach { span ->
+                Assert.assertEquals("span.end() must be attempted exactly once", 1, span.endCount)
+                if (throwOnSetStatus) {
+                    Assert.assertTrue("setStatus must have been attempted", span.statusAttemptCount >= 1)
+                }
+                if (throwOnSetAttribute) {
+                    Assert.assertTrue("setAttribute must have been attempted", span.attributeAttemptCount >= 1)
+                }
+            }
+        }
+    }
+
+    @Test
+    fun testDiscoveryLatencyTelemetry_flightOn_otelSpanCreationFailureDoesNotDisruptDiscovery() {
+        verifyOtelFaultInjectionResilience(throwOnCreate = true)
+    }
+
+    @Test
+    fun testDiscoveryLatencyTelemetry_flightOn_otelStatusUpdateFailureDoesNotDisruptDiscovery() {
+        verifyOtelFaultInjectionResilience(throwOnSetStatus = true)
+    }
+
+    @Test
+    fun testDiscoveryLatencyTelemetry_flightOn_otelAttributeWriteFailureDoesNotDisruptDiscoveryAndStillEndsSpan() {
+        verifyOtelFaultInjectionResilience(throwOnSetAttribute = true)
+    }
+
+    @Test
+    fun testDiscoveryLatencyTelemetry_flightOn_otelSpanEndFailureDoesNotDisruptDiscovery() {
+        verifyOtelFaultInjectionResilience(throwOnEnd = true)
     }
 }
