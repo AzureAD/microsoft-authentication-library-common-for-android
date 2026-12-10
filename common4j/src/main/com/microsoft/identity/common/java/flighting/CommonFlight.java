@@ -428,6 +428,13 @@ public enum CommonFlight implements IFlightConfig {
             type = FlagType.KILL_SWITCH)
     ENABLE_SOVEREIGN_CLOUD_INSTANCE_DISCOVERY("EnableSovereignCloudInstanceDiscovery", true),
 
+    /** Validates cloud-specific token endpoints using trusted cloud metadata. */
+    @FlightMeta(
+            owner = "cesaracosta",
+            type = FlagType.KILL_SWITCH,
+            premortem = "docs/premortem/VALIDATE_CLOUD_TOKEN_ENDPOINT-Premortem.md")
+    VALIDATE_CLOUD_TOKEN_ENDPOINT("ValidateCloudTokenEndpoint", true),
+
     /**
      * Flight to use getApplicationEnabledSetting() instead of ApplicationInfo.enabled
      * in PackageHelper.isPackageInstalledAndEnabled().
