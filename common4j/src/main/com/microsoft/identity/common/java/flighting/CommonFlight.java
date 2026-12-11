@@ -469,14 +469,6 @@ public enum CommonFlight implements IFlightConfig {
     ENABLE_SERVER_CLIENT_DATA_TELEMETRY("EnableServerClientDataTelemetry", true),
 
     /**
-     * Flight to enable Auth Tab for the switch browser feature.
-     */
-    @FlightMeta(
-            owner = "pedroro",
-            type = FlagType.RELEASE)
-    ENABLE_AUTH_TAB_FOR_SWITCH_BROWSER("EnableAuthTabForSwitchBrowser", true),
-    
-    /**
      * Kill switch for strict redirect-URI matching in
      * AzureActiveDirectoryWebViewClient.isRedirectUrl. Default on; turn off via
      * ECS to revert to the historical String#startsWith prefix match
