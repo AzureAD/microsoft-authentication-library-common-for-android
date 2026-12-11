@@ -104,9 +104,12 @@ stages:
                 echo "Invalid source revisions for deletion-aware coverage verification." >&2
                 exit 1
               fi
-              git -C "$(Build.SourcesDirectory)" fetch --no-tags origin "$BASE_SOURCE_REVISION" "$PR_SOURCE_REVISION"
-              SOURCE_ARGS=(--source-root "$(Build.SourcesDirectory)"
-                           --base-ref "$BASE_SOURCE_REVISION" --pr-ref "$PR_SOURCE_REVISION")
+              if git -C "$(Build.SourcesDirectory)" fetch --no-tags origin "$BASE_SOURCE_REVISION" "$PR_SOURCE_REVISION"; then
+                SOURCE_ARGS=(--source-root "$(Build.SourcesDirectory)"
+                             --base-ref "$BASE_SOURCE_REVISION" --pr-ref "$PR_SOURCE_REVISION")
+              else
+                echo "WARNING: Source revisions could not be fetched; using the original percentage gate." >&2
+              fi
             fi
             python3 "$(Build.SourcesDirectory)/azure-pipelines/code-coverage/compare_coverage.py" \
               --pr   "$(Pipeline.Workspace)/${{ parameters.prBranchReportArtifact }}/jacocoTestReport.xml" \
