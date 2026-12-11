@@ -12,13 +12,21 @@ Usage:
       [--metric LINE|BRANCH] [--tolerance PP] [--unit-tolerance PP]
       [--min-missed N] [--top N] [--out-md FILE] [--out-json FILE]
       [--changed-files FILE] [--no-fail-on-drop]
+      [--source-root DIR --base-ref SHA --pr-ref SHA]
+
+For LINE coverage, exact tested source revisions allow a percentage drop caused
+by deleting covered lines, but only after verifying retained coverage and checking
+that added/modified executable lines are covered. Other comparisons are unchanged.
 
 Stdlib only - runs on any pipeline image with Python 3.
 """
 
 import argparse
+import difflib
 import glob
 import json
+import re
+import subprocess
 import sys
 import xml.etree.ElementTree as ET
 
@@ -116,6 +124,104 @@ def _in_scope_classes(sources, changed):
     return scoped
 
 
+def _source_lines(path, classes):
+    """Read source-level counters for the classes participating in the gate."""
+    result = {}
+    for pkg in ET.parse(path).getroot().iter("package"):
+        filenames = set()
+        for cls in pkg.findall("class"):
+            if (cls.get("name") or "").replace("/", ".") in classes:
+                filename = cls.get("sourcefilename")
+                if not filename:
+                    raise ValueError("A measured class has no sourcefilename.")
+                filenames.add(filename)
+        for filename in filenames:
+            source = next((item for item in pkg.findall("sourcefile")
+                           if item.get("name") == filename), None)
+            if source is None or source.find("line") is None:
+                raise ValueError(f"Missing source-line coverage for {filename}.")
+            key = f"{pkg.get('name')}/{filename}" if pkg.get("name") else filename
+            if key in result:
+                raise ValueError(f"Ambiguous source-line coverage for {key}.")
+            result[key] = {
+                int(line.get("nr")): (int(line.get("mi")), int(line.get("ci")))
+                for line in source.findall("line")
+            }
+    return result
+
+
+def _git(root, *args):
+    return subprocess.run(
+        ["git", "-C", root, *args], check=True, capture_output=True,
+        encoding="utf-8",
+    ).stdout
+
+
+def _verify_covered_deletions(base_paths, pr_paths, classes, root, base_ref, pr_ref):
+    """Conservatively prove a drop is harmless; equal missed totals alone cannot."""
+    if len(set(base_paths)) != 1 or len(set(pr_paths)) != 1:
+        raise ValueError("Deletion verification requires one report per revision.")
+    base = _source_lines(base_paths[0], classes)
+    pr = _source_lines(pr_paths[0], classes)
+    changed = _git(root, "diff", "--no-ext-diff", "--no-renames", "--name-only",
+                   "-z", base_ref, pr_ref, "--").split("\0")
+    trees = [
+        set(_git(root, "ls-tree", "-r", "--name-only", "-z", ref).split("\0"))
+        for ref in (base_ref, pr_ref)
+    ]
+    removed = 0
+    for source in sorted(set(base) | set(pr)):
+        before, after = base.get(source, {}), pr.get(source, {})
+        matches = [path for path in changed
+                   if path == source or path.endswith("/" + source)]
+        if not matches:
+            mapping = {line: line for line in before}
+        else:
+            if len(matches) != 1:
+                raise ValueError(f"Ambiguous changed source path for {source}.")
+            path = matches[0]
+            texts = []
+            for ref, tree, counters in zip((base_ref, pr_ref), trees, (before, after)):
+                candidates = [p for p in tree if p == source or p.endswith("/" + source)]
+                if candidates and candidates != [path]:
+                    raise ValueError(f"Ambiguous source path for {source} at {ref}.")
+                text = _git(root, "show", f"{ref}:{path}").splitlines() if candidates else []
+                if any(line < 1 or line > len(text) for line in counters):
+                    raise ValueError(f"Coverage line numbers do not match {source} at {ref}.")
+                texts.append(text)
+            mapping = {}
+            for tag, i, end_i, j, end_j in difflib.SequenceMatcher(
+                None, *texts, autojunk=False
+            ).get_opcodes():
+                if tag == "equal":
+                    mapping.update(zip(range(i + 1, end_i + 1), range(j + 1, end_j + 1)))
+                elif tag in ("delete", "replace"):
+                    removed += max(
+                        0,
+                        sum(before.get(line, (0, 0))[1] > 0 for line in range(i + 1, end_i + 1))
+                        - sum(after.get(line, (0, 0))[1] > 0 for line in range(j + 1, end_j + 1)),
+                    )
+        reverse = {new: old for old, new in mapping.items()}
+        for old, new in mapping.items():
+            if old not in before:
+                continue
+            if new not in after:
+                return False, removed, f"Retained line lost coverage data: {source}:{new}."
+            old_missed, old_covered = before[old]
+            new_missed, new_covered = after[new]
+            if new_missed > old_missed or new_covered < old_covered:
+                return False, removed, f"Retained line lost coverage: {source}:{new}."
+        for line, (missed, _) in after.items():
+            if reverse.get(line) not in before and missed:
+                return False, removed, f"Added/modified line is not fully covered: {source}:{line}."
+    if not removed:
+        return False, 0, "No deleted covered lines were verified."
+    return True, removed, (
+        f"Verified {removed} deleted covered source line(s); retained lines lost no "
+        "coverage and added/modified executable lines are fully covered."
+    )
+
+
 # JaCoCo <counter type="..."> values. Guards against silent 0% when a caller passes
 # a typo'd or wrong-cased metric (which would otherwise match no counters).
 VALID_METRICS = {"INSTRUCTION", "LINE", "BRANCH", "COMPLEXITY", "METHOD", "CLASS"}
@@ -163,10 +269,23 @@ def main():
                              "Omit for whole-report gating (backward-compatible default).")
     parser.add_argument("--no-fail-on-drop", action="store_false", dest="fail_on_drop",
                         help="Report the diff but never exit non-zero (non-gating).")
+    parser.add_argument("--source-root", help="Git checkout containing the tested sources.")
+    parser.add_argument("--base-ref", help="Exact commit used to generate the base report.")
+    parser.add_argument("--pr-ref", help="Exact commit used to generate the PR report.")
     parser.set_defaults(fail_on_drop=True)
     args = parser.parse_args()
 
     metric = args.metric.upper()
+    source_options = (args.source_root, args.base_ref, args.pr_ref)
+    if any(source_options) and (
+        not all(source_options)
+        or not all(re.fullmatch(r"[0-9a-fA-F]{40}", ref or "")
+                   for ref in (args.base_ref, args.pr_ref))
+    ):
+        reason = "Source verification requires --source-root and two full commit SHAs."
+        sys.stderr.write("ERROR: " + reason + "\n")
+        _write_status(args, metric, "ERROR", reason, failed=True)
+        return 2
     if metric not in VALID_METRICS:
         sys.stderr.write(f"ERROR: --metric must be one of {sorted(VALID_METRICS)}; "
                          f"got {args.metric!r}\n")
@@ -284,6 +403,21 @@ def main():
     new_gaps.sort(key=lambda r: (-r["Missed"], r["Percentage"]))
 
     failed = args.fail_on_drop and (pr_pct < base_pct - args.tolerance - 1e-9)
+    deletion_verification = None
+    if failed and metric == "LINE" and args.source_root:
+        try:
+            verified, removed_lines, reason = _verify_covered_deletions(
+                base_paths, pr_paths, set(base) | set(pr),
+                args.source_root, args.base_ref, args.pr_ref,
+            )
+        except (ValueError, ET.ParseError, OSError, subprocess.CalledProcessError) as exc:
+            verified, removed_lines = False, 0
+            reason = f"Deletion verification unavailable: {exc}. Keeping the percentage gate."
+            sys.stderr.write("WARNING: " + reason + "\n")
+        deletion_verification = {
+            "verified": verified, "deletedCoveredLines": removed_lines, "reason": reason,
+        }
+        failed = not verified
     verdict = "FAIL" if failed else "PASS"
     sign = "+" if delta >= 0 else ""
 
@@ -301,6 +435,11 @@ def main():
         lines += [f"_Gating is scoped to the {scoped_class_count} class(es) from the "
                   f"{changed_file_count} source file(s) changed by this PR; coverage of "
                   "classes this PR did not touch is ignored._", ""]
+    if deletion_verification:
+        lines += [f"_Deletion-aware verification: {deletion_verification['reason']}_", ""]
+        if deletion_verification["verified"]:
+            lines += ["_The raw percentage drop is not a loss of coverage; "
+                      "no coverage threshold was relaxed._", ""]
     if failed:
         lines += [f"**Coverage dropped by {abs(delta)} pp** (base {base_pct}% -> PR "
                   f"{pr_pct}%), exceeding the allowed {args.tolerance} pp. "
@@ -348,7 +487,8 @@ def main():
                        "scoped": scoped, "scopedClasses": scoped_class_count,
                        "changedFiles": changed_file_count,
                        "removedClasses": removed,
-                       "regressed": regressed, "newGaps": new_gaps}, handle, indent=2)
+                       "regressed": regressed, "newGaps": new_gaps,
+                       "deletionVerification": deletion_verification}, handle, indent=2)
 
     print(markdown)
     if failed:

@@ -1,5 +1,6 @@
 vNext
 ----------
+- [PATCH] Avoid false-positive CI coverage failures when covered code is deleted without losing coverage in retained or added code.
 - [MINOR] Enforce direct Android log checks for Common production sources.
 - [MINOR] Route Common production Android logs through existing loggers.
 - [MINOR] Add Samsung Internet Browser signing identities to AppRegistry behind default-off EnableSamsungBrowserSso, Fixes AB#3825751

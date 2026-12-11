@@ -1,5 +1,6 @@
 # Description: Compare code coverage between a PR branch and the base (dev) branch and
-# FAIL the PR check when coverage drops. Also surfaces a per-class breakdown of where
+# FAIL the PR check when coverage drops, unless exact-source verification proves
+# covered code was removed without losing coverage. Surfaces a per-class breakdown of where
 # coverage regressed (published as an artifact and shown in the build summary) so the
 # PR author knows exactly which classes need tests.
 
@@ -9,6 +10,11 @@ parameters:
 - name: devBranchReportArtifact
   default: jacocoReportDev
 - name: commonRepoAlias
+# Opt in only when this checkout contains the sources for both coverage reports.
+# Use the baseline repository resource's pinned version, never the moving dev ref.
+- name: baseSourceRevision
+  type: string
+  default: ''
 # LINE (default) or BRANCH.
 - name: metric
   type: string
@@ -66,6 +72,9 @@ stages:
           clean: true
           submodules: recursive
           persistCredentials: True
+        - bash: |
+            python3 -B -m unittest discover -s "$(Build.SourcesDirectory)/azure-pipelines/code-coverage" -p "test_*.py"
+          displayName: Test coverage comparison logic
         - download: current
           artifact: ${{ parameters.prBranchReportArtifact }} # Adjust artifact name as needed
         - download: current
@@ -88,6 +97,17 @@ stages:
             else
               echo "No changed-files.txt in the PR report artifact; gating on the whole report."
             fi
+            SOURCE_ARGS=()
+            if [ -n "$BASE_SOURCE_REVISION" ] && [ '${{ parameters.metric }}' = 'LINE' ] && [ -z "$(noFailFlag)" ]; then
+              if [[ ! "$BASE_SOURCE_REVISION" =~ ^[0-9a-fA-F]{40}$ ]] || \
+                 [[ ! "$PR_SOURCE_REVISION" =~ ^[0-9a-fA-F]{40}$ ]]; then
+                echo "Invalid source revisions for deletion-aware coverage verification." >&2
+                exit 1
+              fi
+              git -C "$(Build.SourcesDirectory)" fetch --no-tags origin "$BASE_SOURCE_REVISION" "$PR_SOURCE_REVISION"
+              SOURCE_ARGS=(--source-root "$(Build.SourcesDirectory)"
+                           --base-ref "$BASE_SOURCE_REVISION" --pr-ref "$PR_SOURCE_REVISION")
+            fi
             python3 "$(Build.SourcesDirectory)/azure-pipelines/code-coverage/compare_coverage.py" \
               --pr   "$(Pipeline.Workspace)/${{ parameters.prBranchReportArtifact }}/jacocoTestReport.xml" \
               --base "$(Pipeline.Workspace)/${{ parameters.devBranchReportArtifact }}/jacocoTestReport.xml" \
@@ -95,10 +115,14 @@ stages:
               --tolerance ${{ parameters.tolerance }} \
               --skip-label '${{ parameters.skipLabel }}' \
               $CHANGED_ARG \
+              "${SOURCE_ARGS[@]}" \
               $(noFailFlag) \
               --out-md   "$(Build.ArtifactStagingDirectory)/coverage-comparison.md" \
               --out-json "$(Build.ArtifactStagingDirectory)/coverage-comparison.json"
           displayName: Compare Jacoco Coverage
+          env:
+            BASE_SOURCE_REVISION: ${{ parameters.baseSourceRevision }}
+            PR_SOURCE_REVISION: $(Build.SourceVersion)
         - bash: |
             # Surface the per-class breakdown in the build's Extensions/Summary tab even
             # when the comparison step failed the build on a coverage drop. Guard on the
