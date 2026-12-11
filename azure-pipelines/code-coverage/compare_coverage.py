@@ -127,27 +127,53 @@ def _in_scope_classes(sources, changed):
 def _source_lines(path, classes):
     """Read source-level counters for the classes participating in the gate."""
     result = {}
+    expected = {}
+    source_totals = {}
+    seen = set()
     for pkg in ET.parse(path).getroot().iter("package"):
         filenames = set()
         for cls in pkg.findall("class"):
-            if (cls.get("name") or "").replace("/", ".") in classes:
+            name = (cls.get("name") or "").replace("/", ".")
+            if name in classes:
+                if name in seen:
+                    raise ValueError(f"Ambiguous class coverage for {name}.")
+                seen.add(name)
                 filename = cls.get("sourcefilename")
                 if not filename:
                     raise ValueError("A measured class has no sourcefilename.")
                 filenames.add(filename)
+                key = f"{pkg.get('name')}/{filename}" if pkg.get("name") else filename
+                totals = expected.setdefault(key, {"Covered": 0, "Missed": 0})
+                for counter in totals:
+                    totals[counter] += classes[name][counter]
         for filename in filenames:
-            source = next((item for item in pkg.findall("sourcefile")
-                           if item.get("name") == filename), None)
-            if source is None or source.find("line") is None:
+            sources = [item for item in pkg.findall("sourcefile") if item.get("name") == filename]
+            if not sources or sources[0].find("line") is None:
                 raise ValueError(f"Missing source-line coverage for {filename}.")
+            if len(sources) != 1:
+                raise ValueError(f"Ambiguous source-line coverage for {filename}.")
+            source = sources[0]
             key = f"{pkg.get('name')}/{filename}" if pkg.get("name") else filename
             if key in result:
                 raise ValueError(f"Ambiguous source-line coverage for {key}.")
-            result[key] = {
-                int(line.get("nr")): (int(line.get("mi")), int(line.get("ci")))
-                for line in source.findall("line")
+            counters = [item for item in source.findall("counter") if item.get("type") == "LINE"]
+            if len(counters) != 1:
+                raise ValueError(f"Missing or ambiguous source LINE counter for {key}.")
+            source_totals[key] = {
+                "Covered": int(counters[0].get("covered", "")),
+                "Missed": int(counters[0].get("missed", "")),
             }
-    return result
+            result[key] = {}
+            for line in source.findall("line"):
+                nr = int(line.get("nr", ""))
+                missed, covered = int(line.get("mi", "")), int(line.get("ci", ""))
+                if (nr < 1 or nr in result[key] or missed < 0 or covered < 0
+                        or not (missed or covered)):
+                    raise ValueError(f"Invalid source-line coverage for {key}:{nr}.")
+                result[key][nr] = (missed, covered)
+    if seen != set(classes):
+        raise ValueError("Missing source-line coverage for a measured class.")
+    return result, expected, source_totals
 
 
 def _git(root, *args):
@@ -157,12 +183,13 @@ def _git(root, *args):
     ).stdout
 
 
-def _verify_covered_deletions(base_paths, pr_paths, classes, root, base_ref, pr_ref):
+def _verify_covered_deletions(base_paths, pr_paths, base_classes, pr_classes,
+                              root, base_ref, pr_ref):
     """Conservatively prove a drop is harmless; equal missed totals alone cannot."""
     if len(set(base_paths)) != 1 or len(set(pr_paths)) != 1:
         raise ValueError("Deletion verification requires one report per revision.")
-    base = _source_lines(base_paths[0], classes)
-    pr = _source_lines(pr_paths[0], classes)
+    base, base_expected, base_totals = _source_lines(base_paths[0], base_classes)
+    pr, pr_expected, pr_totals = _source_lines(pr_paths[0], pr_classes)
     changed = _git(root, "diff", "--no-ext-diff", "--no-renames", "--name-only",
                    "-z", base_ref, pr_ref, "--").split("\0")
     trees = [
@@ -218,6 +245,14 @@ def _verify_covered_deletions(base_paths, pr_paths, classes, root, base_ref, pr_
         for line, (missed, _) in after.items():
             if reverse.get(line) not in before and missed:
                 return False, removed, f"Added/modified line is not fully covered: {source}:{line}."
+    for lines, expected, totals in ((base, base_expected, base_totals),
+                                    (pr, pr_expected, pr_totals)):
+        for source, counters in lines.items():
+            covered = sum(ci > 0 for mi, ci in counters.values())
+            missed = sum(ci == 0 and mi > 0 for mi, ci in counters.values())
+            if (expected[source] != {"Covered": covered, "Missed": missed}
+                    or totals[source] != {"Covered": covered, "Missed": missed}):
+                raise ValueError(f"Source-line coverage does not match LINE counters for {source}.")
     if not removed:
         return False, 0, "No deleted covered lines were verified."
     return True, removed, (
@@ -411,7 +446,7 @@ def main():
     if failed and metric == "LINE" and args.source_root:
         try:
             verified, removed_lines, reason = _verify_covered_deletions(
-                base_paths, pr_paths, set(base) | set(pr),
+                base_paths, pr_paths, base, pr,
                 args.source_root, args.base_ref, args.pr_ref,
             )
         except (ValueError, ET.ParseError, OSError, subprocess.CalledProcessError) as exc:

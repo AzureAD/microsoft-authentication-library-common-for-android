@@ -71,6 +71,8 @@ class CoveredDeletionTests(unittest.TestCase):
         for line in range(1, len(lines) + 1):
             ET.SubElement(source, "line", nr=str(line), mi=str(int(line not in covered)),
                           ci=str(int(line in covered)), mb="0", cb="0")
+        ET.SubElement(source, "counter", type="LINE", covered=str(len(covered)),
+                      missed=str(len(lines) - len(covered)))
         ET.ElementTree(root).write(path, encoding="utf-8")
 
     def prepare(self, before=None, after=None, base_covered=None, pr_covered=None,
@@ -165,6 +167,47 @@ class CoveredDeletionTests(unittest.TestCase):
         self.assertEqual(1, result.returncode)
         self.assertIn("lost coverage data", data["deletionVerification"]["reason"])
 
+    def test_omitted_added_uncovered_line_does_not_exempt_drop(self):
+        self.prepare(after=["first();", "oldGap();", "last();", "newGap();"])
+        tree = ET.parse(self.pr_xml)
+        source = tree.find("./package/sourcefile")
+        source.remove(source.find("./line[@nr='4']"))
+        tree.write(self.pr_xml)
+        result, data = self.run_gate()
+        self.assertEqual(1, result.returncode)
+        self.assertEqual((75.0, 50.0), (data["basePercentage"], data["prPercentage"]))
+        self.assertIn("does not match LINE counters", data["deletionVerification"]["reason"])
+
+    def test_incomplete_or_inconsistent_source_counters_do_not_exempt_drop(self):
+        for report, change in (
+            ("base", "omit"),
+            ("pr", "counter"),
+            ("pr", "duplicate"),
+            ("pr", "source_counter"),
+            ("pr", "missing_counter"),
+        ):
+            with self.subTest(report=report, change=change):
+                self.prepare()
+                path = self.base_xml if report == "base" else self.pr_xml
+                tree = ET.parse(path)
+                source = tree.find("./package/sourcefile")
+                if change == "omit":
+                    source.remove(source.find("./line[@nr='3']"))
+                elif change == "counter":
+                    line = source.find("./line[@nr='2']")
+                    line.set("mi", "0")
+                    line.set("ci", "1")
+                elif change == "duplicate":
+                    ET.SubElement(source, "line", nr="1", mi="0", ci="1")
+                elif change == "source_counter":
+                    source.find("./counter[@type='LINE']").set("missed", "2")
+                else:
+                    source.remove(source.find("./counter[@type='LINE']"))
+                tree.write(path)
+                result, data = self.run_gate()
+                self.assertEqual(1, result.returncode)
+                self.assertFalse(data["deletionVerification"]["verified"])
+
     def test_ambiguous_source_paths_do_not_exempt_drop(self):
         self.prepare(duplicate=True)
         result, data = self.run_gate()
@@ -201,6 +244,8 @@ class CoveredDeletionTests(unittest.TestCase):
                           missed=str(1 - covered))
             source = ET.SubElement(package, "sourcefile", name="Bar.java")
             ET.SubElement(source, "line", nr="1", ci=str(covered), mi=str(1 - covered))
+            ET.SubElement(source, "counter", type="LINE", covered=str(covered),
+                          missed=str(1 - covered))
             tree.write(path)
         result, data = self.run_gate(scoped=False)
         self.assertEqual(1, result.returncode)
