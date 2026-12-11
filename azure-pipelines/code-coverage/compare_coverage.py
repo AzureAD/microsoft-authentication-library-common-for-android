@@ -175,6 +175,10 @@ def _verify_covered_deletions(base_paths, pr_paths, classes, root, base_ref, pr_
         matches = [path for path in changed
                    if path == source or path.endswith("/" + source)]
         if not matches:
+            for ref, tree in zip((base_ref, pr_ref), trees):
+                candidates = [p for p in tree if p == source or p.endswith("/" + source)]
+                if len(candidates) != 1:
+                    raise ValueError(f"Missing or ambiguous source path for {source} at {ref}.")
             mapping = {line: line for line in before}
         else:
             if len(matches) != 1:
