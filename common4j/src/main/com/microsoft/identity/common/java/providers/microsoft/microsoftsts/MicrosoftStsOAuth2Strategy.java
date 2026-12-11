@@ -45,9 +45,12 @@ import com.microsoft.identity.common.java.dto.IAccountRecord;
 import com.microsoft.identity.common.java.exception.ClientException;
 import com.microsoft.identity.common.java.exception.ErrorStrings;
 import com.microsoft.identity.common.java.exception.ServiceException;
+import com.microsoft.identity.common.java.flighting.CommonFlight;
+import com.microsoft.identity.common.java.flighting.CommonFlightsManager;
 import com.microsoft.identity.common.java.logging.DiagnosticContext;
 import com.microsoft.identity.common.java.logging.Logger;
 import com.microsoft.identity.common.java.logging.LibraryInfoHelper;
+import com.microsoft.identity.common.java.opentelemetry.SpanExtension;
 import com.microsoft.identity.common.java.net.HttpClient;
 import com.microsoft.identity.common.java.net.HttpConstants;
 import com.microsoft.identity.common.java.net.HttpResponse;
@@ -384,7 +387,12 @@ public class MicrosoftStsOAuth2Strategy
 
         if (mConfig.getMultipleCloudsSupported() || request.getMultipleCloudAware()) {
             Logger.verbose(TAG, "get cloud specific authority based on authorization response.");
-            setTokenEndpoint(getCloudSpecificTokenEndpoint(response));
+            if (CommonFlightsManager.INSTANCE.getFlightsProvider()
+                    .isFlightEnabled(CommonFlight.VALIDATE_CLOUD_TOKEN_ENDPOINT)) {
+                setTokenEndpoint(getValidatedCloudSpecificTokenEndpoint(response));
+            } else {
+                setTokenEndpoint(getCloudSpecificTokenEndpoint(response));
+            }
         }
 
         final MicrosoftStsTokenRequest tokenRequest = new MicrosoftStsTokenRequest();
@@ -671,6 +679,80 @@ public class MicrosoftStsOAuth2Strategy
         if (clientException != null) {
             throw new ClientException(clientException, String.format(tokensMissingMessage, tokens));
         }
+    }
+
+    /**
+     * Selects a response cloud only after trusted metadata validates its host. The configured
+     * endpoint supplies the tenant path, but its scheme and userinfo must not carry into the
+     * selected token endpoint.
+     *
+     * @param response Authorization response containing the optional cloud host.
+     * @return The validated token endpoint, or the configured endpoint when no host is supplied.
+     * @throws ClientException If discovery fails or the selected endpoint is not trusted.
+     */
+    private String getValidatedCloudSpecificTokenEndpoint(
+            @NonNull final MicrosoftStsAuthorizationResponse response) throws ClientException {
+        final String cloudHost = response.getCloudInstanceHostName();
+        if (StringUtil.isNullOrEmpty(cloudHost)) {
+            return getCloudSpecificTokenEndpoint(response);
+        }
+
+        AzureActiveDirectoryCloud cloud =
+                AzureActiveDirectory.getAzureActiveDirectoryCloudFromHostName(cloudHost);
+        if (cloud == null || !cloud.isValidated()) {
+            try {
+                if (!AzureActiveDirectory.discoverCloudMetadataForAuthority(mConfig.getAuthorityUrl())) {
+                    throw new ClientException(ClientException.IO_ERROR,
+                            "Cloud metadata discovery failed.");
+                }
+            } catch (final ClientException e) {
+                SpanExtension.recordOutcome(SpanExtension.current(),
+                        "CloudEndpointSelection", "metadata_unavailable");
+                throw e;
+            }
+            cloud = AzureActiveDirectory.getAzureActiveDirectoryCloudFromHostName(cloudHost);
+        }
+
+        if (cloud == null || !cloud.isValidated()) {
+            SpanExtension.recordOutcome(SpanExtension.current(), "CloudEndpointSelection", "rejected");
+            Logger.warn(TAG, "Cloud endpoint validation rejected.");
+            throw new ClientException(ClientException.UNKNOWN_AUTHORITY,
+                    "Cloud endpoint is not recognized.");
+        }
+
+        final String tokenEndpoint;
+        try {
+            tokenEndpoint = new CommonURIBuilder(mTokenEndpoint)
+                    .setScheme("https")
+                    .setUserInfo(null)
+                    .setHost(cloudHost)
+                    .build().toString();
+        } catch (final URISyntaxException e) {
+            SpanExtension.recordOutcome(SpanExtension.current(), "CloudEndpointSelection", "rejected");
+            Logger.warn(TAG, "Cloud endpoint validation rejected.");
+            throw new ClientException(ClientException.MALFORMED_URL,
+                    "Failed to construct validated token endpoint.", e);
+        }
+
+        boolean endpointMatches;
+        try {
+            // Reparse the final URL so the network URL parser agrees with the constructed authority.
+            final URL parsedEndpoint = new URL(tokenEndpoint);
+            endpointMatches = cloudHost.equalsIgnoreCase(parsedEndpoint.getHost())
+                    && "https".equalsIgnoreCase(parsedEndpoint.getProtocol())
+                    && parsedEndpoint.getUserInfo() == null;
+        } catch (final MalformedURLException e) {
+            endpointMatches = false;
+        }
+        if (!endpointMatches) {
+            SpanExtension.recordOutcome(SpanExtension.current(), "CloudEndpointSelection", "rejected");
+            Logger.warn(TAG, "Cloud endpoint validation rejected.");
+            throw new ClientException(ClientException.UNKNOWN_AUTHORITY,
+                    "Cloud endpoint is not recognized.");
+        }
+
+        SpanExtension.recordOutcome(SpanExtension.current(), "CloudEndpointSelection", "allowed");
+        return tokenEndpoint;
     }
 
     private String buildCloudSpecificTokenEndpoint(
