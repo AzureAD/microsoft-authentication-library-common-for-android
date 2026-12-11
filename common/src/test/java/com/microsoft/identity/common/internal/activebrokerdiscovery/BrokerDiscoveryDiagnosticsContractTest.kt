@@ -6,6 +6,7 @@ import android.os.Build
 import android.os.Bundle
 import com.microsoft.identity.common.internal.activebrokerdiscovery.BrokerDiscoveryClient.Companion.ACTIVE_BROKER_PACKAGE_NAME_BUNDLE_KEY
 import com.microsoft.identity.common.internal.activebrokerdiscovery.BrokerDiscoveryClient.Companion.ACTIVE_BROKER_SIGNING_CERTIFICATE_THUMBPRINT_BUNDLE_KEY
+import com.microsoft.identity.common.internal.activebrokerdiscovery.BrokerDiscoveryClient.Companion.BROKER_DISCOVERY_PROTOCOL_VERSION_BUNDLE_KEY
 import com.microsoft.identity.common.internal.activebrokerdiscovery.BrokerDiscoveryClient.Companion.ERROR_BUNDLE_KEY
 import com.microsoft.identity.common.internal.activebrokerdiscovery.BrokerDiscoveryClient.Companion.FORCE_TRIGGER_BROKER_DISCOVERY_BUNDLE_KEY
 import com.microsoft.identity.common.internal.activebrokerdiscovery.BrokerDiscoveryClient.Companion.FORCE_TRIGGER_BROKER_DISCOVERY_NOT_VALID_BROKER
@@ -19,6 +20,15 @@ import com.microsoft.identity.common.internal.broker.ipc.BrokerOperationBundle
 import com.microsoft.identity.common.internal.broker.ipc.IIpcStrategy
 import com.microsoft.identity.common.internal.cache.IClientActiveBrokerCache
 import com.microsoft.identity.common.java.exception.ClientException
+import com.microsoft.identity.common.java.flighting.CommonFlight
+import com.microsoft.identity.common.java.flighting.CommonFlightsManager
+import com.microsoft.identity.common.java.flighting.IFlightConfig
+import com.microsoft.identity.common.java.flighting.IFlightsManager
+import com.microsoft.identity.common.java.flighting.IFlightsProvider
+import com.microsoft.identity.common.java.opentelemetry.DefaultOTelSpanFactory
+import com.microsoft.identity.common.java.opentelemetry.OTelUtility
+import org.json.JSONObject
+import org.junit.After
 import org.junit.Assert.*
 import org.junit.Test
 import org.junit.runner.RunWith
@@ -174,6 +184,87 @@ class BrokerDiscoveryDiagnosticsContractTest {
         assertEquals(broker, discovery.getActiveBrokerWithInMemoryCache(telemetry))
         assertEquals(broker, discovery.cachedData!!.brokerData)
         verify(telemetry).onLockAcquired(any())
+    }
+
+    @After
+    fun tearDown() {
+        CommonFlightsManager.resetFlightsManager()
+        OTelUtility.setSpanFactory(DefaultOTelSpanFactory())
+    }
+
+    @Test
+    fun telemetryCallbackNanosecondTimingsAndBundleCompatibilityAreIdenticalWithFlightOnAndOff() {
+        listOf(false, true).forEach { flightEnabled ->
+            setDiscoveryLatencyTelemetryFlight(flightEnabled)
+            val callback = mock<IBrokerDiscoveryClientTelemetryCallback>()
+            val perRunStrategy = mock<IIpcStrategy>()
+            val perRunCache = mock<IClientActiveBrokerCache>()
+            var perRunLegacyCalls = 0
+            val discoveryClient = BrokerDiscoveryClient(
+                setOf(broker),
+                {
+                    perRunLegacyCalls++
+                    null
+                },
+                perRunStrategy,
+                perRunCache,
+                { true },
+                { true }
+            )
+
+            // 1. Valid persistent cache hit reports identical nanosecond validation callbacks
+            whenever(perRunCache.getCachedActiveBroker()).thenReturn(broker)
+            whenever(perRunStrategy.isSupportedByTargetedBroker(broker.packageName)).thenReturn(true)
+            assertEquals(broker, discoveryClient.getActiveBroker(false, callback))
+            verify(callback).onLockAcquired(longThat { it >= 0 })
+            verify(callback).onReadFromCache(longThat { it >= 0 })
+            verify(callback).onFinishCheckingIfPackageIsInstalled(longThat { it >= 0 })
+            verify(callback).onFinishCheckingIfValidBroker(longThat { it >= 0 })
+            verify(callback).onFinishCheckingIfSupportedByTargetedBroker(longThat { it >= 0 })
+
+            // 2. Fresh IPC discovery with additive optional protocol version key preserves Bundle compatibility
+            whenever(perRunStrategy.communicateToBroker(any())).thenReturn(
+                result().apply { putString(BROKER_DISCOVERY_PROTOCOL_VERSION_BUNDLE_KEY, "2") }
+            )
+            assertEquals(broker, discoveryClient.getActiveBroker(true, callback))
+            verify(callback).onFinishQueryingResultFromBroker(longThat { it >= 0 })
+            verify(perRunCache).setCachedActiveBroker(broker)
+
+            // 3. forceBrokerRediscovery preserves Bundle compatibility with optional protocol version key
+            assertEquals(broker, discoveryClient.forceBrokerRediscovery(broker))
+            verify(perRunCache, times(2)).setCachedActiveBroker(broker)
+
+            // 4. Cached AccountManager preference reports identical onUseAccountManager callback
+            whenever(perRunCache.shouldUseAccountManager()).thenReturn(true)
+            assertNull(discoveryClient.getActiveBroker(false, callback))
+            assertEquals(1, perRunLegacyCalls)
+            verify(callback).onUseAccountManager()
+        }
+    }
+
+    private fun setDiscoveryLatencyTelemetryFlight(enabled: Boolean) {
+        val provider = object : IFlightsProvider {
+            override fun isFlightEnabled(flightConfig: IFlightConfig): Boolean =
+                if (flightConfig == CommonFlight.ENABLE_BROKER_DISCOVERY_LATENCY_TELEMETRY) {
+                    enabled
+                } else {
+                    flightConfig.defaultValue as Boolean
+                }
+
+            override fun getBooleanValue(flightConfig: IFlightConfig): Boolean = isFlightEnabled(flightConfig)
+            override fun getIntValue(flightConfig: IFlightConfig): Int = flightConfig.defaultValue as Int
+            override fun getDoubleValue(flightConfig: IFlightConfig): Double = flightConfig.defaultValue as Double
+            override fun getStringValue(flightConfig: IFlightConfig): String = flightConfig.defaultValue as String
+            override fun getJsonValue(flightConfig: IFlightConfig): JSONObject = flightConfig.defaultValue as JSONObject
+        }
+        val manager = object : IFlightsManager {
+            override fun getFlightsProvider(waitForConfigsWithTimeoutInMs: Long): IFlightsProvider = provider
+            override fun getFlightsProviderForTenant(
+                tenantId: String,
+                waitForConfigsWithTimeoutInMs: Long
+            ): IFlightsProvider = provider
+        }
+        CommonFlightsManager.initializeCommonFlightsManager(manager)
     }
 
     private fun result() = Bundle().apply {
