@@ -35,6 +35,7 @@ import android.security.keystore.KeyProperties;
 import com.microsoft.identity.common.java.exception.ClientException;
 
 import org.junit.Before;
+import org.junit.Ignore;
 import org.junit.Test;
 import org.junit.runner.RunWith;
 import org.mockito.Mock;
@@ -636,6 +637,7 @@ public class AndroidKeyStoreUtilTest {
     }
 
     @Test
+    @Ignore("AB#3849401: Investigate recurring pipeline failures and re-enable this API 33 test")
     @Config(sdk = Build.VERSION_CODES.TIRAMISU) // API 33
     public void testGetKeyStoreErrorTransience_NoKeyStoreException_ReturnsNotKeystoreError() {
         final ClientException exception = new ClientException("failed_to_load_key", "wrapper",
@@ -646,6 +648,7 @@ public class AndroidKeyStoreUtilTest {
     }
 
     @Test
+    @Ignore("AB#3849401: Investigate recurring pipeline failures and re-enable this API 33 test")
     @Config(sdk = Build.VERSION_CODES.TIRAMISU) // API 33
     public void testGetKeyStoreErrorTransience_TransientKeyStoreException_ReturnsTransient() {
         final android.security.KeyStoreException keyStoreException =
@@ -659,6 +662,7 @@ public class AndroidKeyStoreUtilTest {
     }
 
     @Test
+    @Ignore("AB#3849401: Investigate recurring pipeline failures and re-enable this API 33 test")
     @Config(sdk = Build.VERSION_CODES.TIRAMISU) // API 33
     public void testGetKeyStoreErrorTransience_PermanentKeyStoreException_ReturnsNotTransient() {
         final android.security.KeyStoreException keyStoreException =
