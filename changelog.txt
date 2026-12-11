@@ -1,6 +1,5 @@
 vNext
 ----------
-- [PATCH] Temporarily ignore three API 33 KeyStore transience tests pending investigation and re-enablement (AB#3849401).
 - [MINOR] Enforce direct Android log checks for Common production sources.
 - [MINOR] Route Common production Android logs through existing loggers.
 - [MINOR] Add Samsung Internet Browser signing identities to AppRegistry behind default-off EnableSamsungBrowserSso, Fixes AB#3825751
