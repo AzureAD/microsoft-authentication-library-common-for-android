@@ -1,5 +1,6 @@
 # Description: Compare code coverage between a PR branch and the base (dev) branch and
-# FAIL the PR check when coverage drops. Also surfaces a per-class breakdown of where
+# FAIL the PR check when coverage drops, unless exact-source verification proves
+# covered code was removed without losing coverage. Surfaces a per-class breakdown of where
 # coverage regressed (published as an artifact and shown in the build summary) so the
 # PR author knows exactly which classes need tests.
 
@@ -9,6 +10,16 @@ parameters:
 - name: devBranchReportArtifact
   default: jacocoReportDev
 - name: commonRepoAlias
+# Optional repository containing the measured sources (for example, self in MSAL/Broker).
+# When omitted, keep the existing single Common checkout and its default path.
+- name: sourceRepoAlias
+  type: string
+  default: ''
+# Opt in only when the source checkout contains the sources for both coverage reports.
+# Use the baseline repository resource's pinned version, never the moving dev ref.
+- name: baseSourceRevision
+  type: string
+  default: ''
 # LINE (default) or BRANCH.
 - name: metric
   type: string
@@ -56,6 +67,12 @@ stages:
       condition: and( succeeded(), not( contains( variables['prLabels'], '${{ parameters.skipLabel }}' ) ) )
       variables:
         prLabels: $[ stageDependencies.coverage_get_label.getLabelsJob.outputs['fetchPrCILabel.prLabels'] ]
+        ${{ if eq(parameters.sourceRepoAlias, '') }}:
+          coverageCommonRoot: $(Build.SourcesDirectory)
+          coverageSourceRoot: $(Build.SourcesDirectory)
+        ${{ if ne(parameters.sourceRepoAlias, '') }}:
+          coverageCommonRoot: $(Pipeline.Workspace)/s/coverage-common
+          coverageSourceRoot: $(Pipeline.Workspace)/s/coverage-source
         # Report-only mode passes --no-fail-on-drop so the diff is surfaced without gating.
         ${{ if parameters.failOnDrop }}:
           noFailFlag: ''
@@ -63,9 +80,20 @@ stages:
           noFailFlag: '--no-fail-on-drop'
       steps:
         - checkout: ${{ parameters.commonRepoAlias }}
+          ${{ if ne(parameters.sourceRepoAlias, '') }}:
+            path: s/coverage-common
           clean: true
           submodules: recursive
           persistCredentials: True
+        - ${{ if ne(parameters.sourceRepoAlias, '') }}:
+          - checkout: ${{ parameters.sourceRepoAlias }}
+            path: s/coverage-source
+            clean: true
+            submodules: recursive
+            persistCredentials: True
+        - bash: |
+            python3 -B -m unittest discover -s "$(coverageCommonRoot)/azure-pipelines/code-coverage" -p "test_*.py"
+          displayName: Test coverage comparison logic
         - download: current
           artifact: ${{ parameters.prBranchReportArtifact }} # Adjust artifact name as needed
         - download: current
@@ -81,24 +109,40 @@ stages:
             # to only the classes the PR touched so unrelated flaky/async classes can't fail
             # an innocent PR. Absent the file, the gate compares the whole report as before.
             CHANGED_FILES="$(Pipeline.Workspace)/${{ parameters.prBranchReportArtifact }}/changed-files.txt"
-            CHANGED_ARG=""
+            CHANGED_ARGS=()
             if [ -s "$CHANGED_FILES" ]; then
               echo "Diff-scoping coverage gate using $CHANGED_FILES"
-              CHANGED_ARG="--changed-files $CHANGED_FILES"
+              CHANGED_ARGS=(--changed-files "$CHANGED_FILES")
             else
               echo "No changed-files.txt in the PR report artifact; gating on the whole report."
             fi
-            python3 "$(Build.SourcesDirectory)/azure-pipelines/code-coverage/compare_coverage.py" \
+            SOURCE_ARGS=()
+            if [ -n "$BASE_SOURCE_REVISION" ] && [ '${{ parameters.metric }}' = 'LINE' ] && [ -z "$(noFailFlag)" ]; then
+              if [[ ! "$BASE_SOURCE_REVISION" =~ ^[0-9a-fA-F]{40}$ ]] || \
+                 [[ ! "$PR_SOURCE_REVISION" =~ ^[0-9a-fA-F]{40}$ ]]; then
+                echo "WARNING: Invalid source revisions; using the original percentage gate." >&2
+              elif git -C "$(coverageSourceRoot)" fetch --no-tags origin "$BASE_SOURCE_REVISION" "$PR_SOURCE_REVISION"; then
+                SOURCE_ARGS=(--source-root "$(coverageSourceRoot)"
+                             --base-ref "$BASE_SOURCE_REVISION" --pr-ref "$PR_SOURCE_REVISION")
+              else
+                echo "WARNING: Source revisions could not be fetched; using the original percentage gate." >&2
+              fi
+            fi
+            python3 "$(coverageCommonRoot)/azure-pipelines/code-coverage/compare_coverage.py" \
               --pr   "$(Pipeline.Workspace)/${{ parameters.prBranchReportArtifact }}/jacocoTestReport.xml" \
               --base "$(Pipeline.Workspace)/${{ parameters.devBranchReportArtifact }}/jacocoTestReport.xml" \
               --metric ${{ parameters.metric }} \
               --tolerance ${{ parameters.tolerance }} \
               --skip-label '${{ parameters.skipLabel }}' \
-              $CHANGED_ARG \
+              "${CHANGED_ARGS[@]}" \
+              "${SOURCE_ARGS[@]}" \
               $(noFailFlag) \
               --out-md   "$(Build.ArtifactStagingDirectory)/coverage-comparison.md" \
               --out-json "$(Build.ArtifactStagingDirectory)/coverage-comparison.json"
           displayName: Compare Jacoco Coverage
+          env:
+            BASE_SOURCE_REVISION: ${{ parameters.baseSourceRevision }}
+            PR_SOURCE_REVISION: $(Build.SourceVersion)
         - bash: |
             # Surface the per-class breakdown in the build's Extensions/Summary tab even
             # when the comparison step failed the build on a coverage drop. Guard on the
