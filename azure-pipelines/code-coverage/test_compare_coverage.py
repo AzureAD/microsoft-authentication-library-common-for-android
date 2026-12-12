@@ -20,10 +20,14 @@
 # SOFTWARE.
 
 import json
+import os
 from pathlib import Path
+import shlex
+import shutil
 import subprocess
 import sys
 import tempfile
+import textwrap
 import unittest
 import xml.etree.ElementTree as ET
 
@@ -100,6 +104,92 @@ class CoveredDeletionTests(unittest.TestCase):
                      "--pr-ref", self.pr_ref]
         result = subprocess.run(args + list(extra), capture_output=True, encoding="utf-8")
         return result, json.loads(self.output.read_text(encoding="utf-8"))
+
+    def run_template(self, base_ref=None, pr_ref=None, separate_source=False,
+                     missing_base=False):
+        template = SCRIPT.with_name("compare-code-coverage.yml").read_text(encoding="utf-8")
+        script = next(
+            block.split("          displayName:")[0]
+            for block in template.split("        - bash: |\n")[1:]
+            if "          displayName: Compare Jacoco Coverage\n" in block
+        )
+        common_root = self.directory / "coverage common" if separate_source else self.repo
+        script_dir = common_root / "azure-pipelines" / "code-coverage"
+        script_dir.mkdir(parents=True, exist_ok=True)
+        shutil.copy2(SCRIPT, script_dir / SCRIPT.name)
+        workspace = self.directory / "pipeline workspace"
+        for artifact, report in (("jacocoReport", self.pr_xml),
+                                 ("jacocoReportDev", self.base_xml)):
+            folder = workspace / artifact
+            folder.mkdir(parents=True, exist_ok=True)
+            if missing_base and report == self.base_xml:
+                (folder / "jacocoTestReport.xml").unlink(missing_ok=True)
+            else:
+                shutil.copy2(report, folder / "jacocoTestReport.xml")
+        shutil.copy2(self.changed, workspace / "jacocoReport" / "changed-files.txt")
+        values = {
+            "$(Pipeline.Workspace)": workspace.as_posix(),
+            "$(Build.SourcesDirectory)": common_root.as_posix(),
+            "$(coverageCommonRoot)": common_root.as_posix(),
+            "$(coverageSourceRoot)": self.repo.as_posix(),
+            "$(Build.ArtifactStagingDirectory)": self.directory.as_posix(),
+            "$(noFailFlag)": "",
+            "${{ parameters.prBranchReportArtifact }}": "jacocoReport",
+            "${{ parameters.devBranchReportArtifact }}": "jacocoReportDev",
+            "${{ parameters.metric }}": "LINE",
+            "${{ parameters.tolerance }}": "0.01",
+            "${{ parameters.skipLabel }}": "skip-coverage-check",
+        }
+        for key, value in values.items():
+            script = script.replace(key, value)
+        # Use the test interpreter even when python3 is absent from Windows PATH.
+        script = (f"python3() {{ {shlex.quote(Path(sys.executable).as_posix())} -B \"$@\"; }}\n"
+                  + textwrap.dedent(script))
+        result = subprocess.run(
+            [shutil.which("bash"), "-c", script],
+            env=dict(os.environ, BASE_SOURCE_REVISION=self.base_ref if base_ref is None else base_ref,
+                     PR_SOURCE_REVISION=self.pr_ref if pr_ref is None else pr_ref),
+            capture_output=True, encoding="utf-8",
+        )
+        output = self.directory / "coverage-comparison.json"
+        self.assertTrue(output.exists(), result.stdout + result.stderr)
+        return result, json.loads(output.read_text(encoding="utf-8"))
+
+    def test_template_invalid_revisions_preserve_percentage_verdict(self):
+        self.prepare()
+        for base_ref, pr_ref, covered, expected in (
+            ("dev", self.pr_ref, {1, 2, 3}, 0),
+            (self.base_ref, "bad-sha", {1, 2, 3}, 0),
+            ("dev", self.pr_ref, {1, 3}, 1),
+        ):
+            with self.subTest(base_ref=base_ref, pr_ref=pr_ref, expected=expected):
+                self.report(self.pr_xml, ["first();", "oldGap();", "last();"], covered)
+                result, data = self.run_template(base_ref=base_ref, pr_ref=pr_ref)
+                self.assertEqual(expected, result.returncode, result.stderr)
+                self.assertIn("WARNING: Invalid source revisions", result.stderr)
+                self.assertIsNone(data["deletionVerification"])
+        result, data = self.run_template(base_ref="dev", missing_base=True)
+        self.assertEqual(0, result.returncode, result.stderr)
+        self.assertEqual("skipped", data["status"])
+
+    def test_template_uses_measured_checkout_for_source_verification(self):
+        self.prepare()
+        self.git("remote", "add", "origin", str(self.repo))
+        for separate_source in (False, True):
+            with self.subTest(separate_source=separate_source):
+                result, data = self.run_template(separate_source=separate_source)
+                self.assertEqual(0, result.returncode, result.stderr)
+                self.assertTrue(data["deletionVerification"]["verified"])
+                self.assertEqual(1, data["deletionVerification"]["deletedCoveredLines"])
+
+    def test_template_fetch_failure_keeps_percentage_failure(self):
+        self.prepare()
+        self.git("remote", "add", "origin", str(self.directory / "missing-origin"))
+        result, data = self.run_template(base_ref="0" * 40, separate_source=True)
+        self.assertEqual(1, result.returncode)
+        self.assertIn("WARNING: Source revisions could not be fetched", result.stderr)
+        self.assertTrue(data["failed"])
+        self.assertIsNone(data["deletionVerification"])
 
     def test_deleted_covered_line_passes_without_changing_raw_percentages(self):
         self.prepare()
