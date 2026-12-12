@@ -1,7 +1,7 @@
 vNext
 ----------
 
-Version 0.045.3325-RC2
+Version 0.045.3325
 ----------
 - [MINOR] Add Samsung Internet Browser signing identities to AppRegistry behind default-off EnableSamsungBrowserSso, Fixes AB#3825751
 - [MINOR] Omit refresh token records from broker account bundles, Fixes AB#3837369 (#3372)
