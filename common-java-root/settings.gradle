@@ -29,3 +29,6 @@ project(':LabApiUtilities').projectDir = new File('../LabApiUtilities')
 
 include(':flight-governance')
 project(':flight-governance').projectDir = new File('../tooling/flight-governance')
+
+include(':direct-log-lint')
+project(':direct-log-lint').projectDir = new File('../tooling/direct-log-lint')

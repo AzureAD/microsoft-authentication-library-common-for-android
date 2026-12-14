@@ -24,7 +24,6 @@ package com.microsoft.identity.common.adal.internal.util;
 
 import android.net.Uri;
 import android.util.Base64;
-import android.util.Log;
 
 import com.microsoft.identity.common.java.base64.Base64Flags;
 import com.microsoft.identity.common.java.base64.Base64Util;
@@ -125,8 +124,7 @@ public final class StringExtensions {
         try {
             authority = new URL(endpoint);
         } catch (MalformedURLException e1) {
-            //Log.e(TAG, e1.getMessage(), "", ADALError.DEVELOPER_AUTHORITY_IS_NOT_VALID_URL.toString(), e1);
-            Log.e(TAG, ErrorStrings.AUTHORITY_URL_NOT_VALID);
+            Logger.error(TAG, ErrorStrings.AUTHORITY_URL_NOT_VALID, null);
         }
 
         return authority;

@@ -111,7 +111,7 @@ registerJacocoXmlReport("jacocoDistTestReport", "distDebug")  // weekly release 
 
 // In dev, we want to keep the dependencies(common4j, broker4j, common) to 1.0.+ to be able to be consumed by daily dev pipeline.
 // In release/*, we change these to specific versions being consumed.
-def common4jVersion = "0.045.3325"
+def common4jVersion = "1.0.+"
 if (project.hasProperty("distCommon4jVersion") && project.distCommon4jVersion != '') {
     common4jVersion = project.distCommon4jVersion
 }
@@ -235,6 +235,9 @@ android {
 dependencies {
     implementation "androidx.webkit:webkit:$rootProject.ext.webkitVersion"
     testImplementation project(path: ':testutils')
+    if (rootProject.findProject(':direct-log-lint') != null) {
+        lintChecks project(':direct-log-lint')
+    }
 
     localApi(project(":common4j")) {
         transitive = false
