@@ -424,6 +424,34 @@ public class AzureActiveDirectory
         }
     }
 
+    /**
+     * Discovers metadata for an authority even when its host was pre-seeded in the cloud cache.
+     *
+     * @param authorityUrl The configured authority, or null to use the default discovery endpoint.
+     * @return true if the trusted discovery endpoint has successfully returned metadata.
+     * @throws ClientException If the discovery request cannot be completed.
+     */
+    public static synchronized boolean discoverCloudMetadataForAuthority(@Nullable final URL authorityUrl)
+            throws ClientException {
+        if (authorityUrl != null && authorityUrl.getHost() == null) {
+            return false;
+        }
+
+        final String discoveryUrl;
+        final String host = authorityUrl == null ? null : authorityUrl.getHost();
+        if (host != null
+                && CommonFlightsManager.INSTANCE.getFlightsProvider()
+                .isFlightEnabled(CommonFlight.ENABLE_SOVEREIGN_CLOUD_INSTANCE_DISCOVERY)
+                && isKnownCloudDiscoveryHost(host.toLowerCase(Locale.US))) {
+            discoveryUrl = authorityUrl.getProtocol() + "://" + host;
+        } else {
+            discoveryUrl = getDefaultCloudUrl();
+        }
+
+        performCloudDiscoveryForCloudUrl(discoveryUrl);
+        return sDiscoverySucceededHosts.contains(getHostFromUrl(discoveryUrl));
+    }
+
     public static synchronized Set<String> getHosts() {
         if (null != sAadClouds) {
             return sAadClouds.keySet();

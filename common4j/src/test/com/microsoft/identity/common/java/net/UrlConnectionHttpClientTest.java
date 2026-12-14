@@ -1329,8 +1329,15 @@ public final class UrlConnectionHttpClientTest {
     }
 
     @Test
-    public void testPickHighestTLS() throws ClientException, IOException {
-        final HttpResponse response = sNoRetryClient.method(
+    public void testPickHighestTLS() throws ClientException, IOException, NoSuchAlgorithmException, KeyManagementException {
+        final SSLContext context = SSLContext.getInstance("TLS");
+        context.init(null, null, new SecureRandom());
+        final HttpClient client = UrlConnectionHttpClient.builder()
+                .retryPolicy(new NoRetryPolicy())
+                .sslContext(context)
+                .build();
+
+        final HttpResponse response = client.method(
                 HttpClient.HttpMethod.GET,
                 new URL("https://tls13.akamai.io/"),
                 new LinkedHashMap<String, String>(),
