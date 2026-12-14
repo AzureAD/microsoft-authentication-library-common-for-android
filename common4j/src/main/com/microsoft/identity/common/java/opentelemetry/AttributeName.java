@@ -1034,7 +1034,7 @@ public enum AttributeName {
      */
     operation_outcome,
 
-    /** Effective enabled-path decision; no disabled-path remediation event is emitted. */
+    /** Effective remediation flight status at compliance-link routing: true or false. */
     compliance_remediation_flight_enabled,
 
     /** Latest selected route: management_app or website; does not imply remediation success. */

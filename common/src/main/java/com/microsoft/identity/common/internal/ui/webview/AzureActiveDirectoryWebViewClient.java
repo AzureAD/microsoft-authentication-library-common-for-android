@@ -207,6 +207,7 @@ public class AzureActiveDirectoryWebViewClient extends OAuth2WebViewClient {
     private String mRequestUrl;
     private boolean mInWebCpFlow = false;
 
+    /** Handles compliance remediation for the active authorization request. */
     @Nullable
     private ComplianceRemediationHandler mComplianceRemediationHandler;
 
@@ -749,27 +750,34 @@ public class AzureActiveDirectoryWebViewClient extends OAuth2WebViewClient {
             } else if (isWebsiteRequestUrl(formattedURL)) {
                 // Only eligible main-frame compliance links may interrupt authorization.
                 final ComplianceRemediationHandler handler = mComplianceRemediationHandler;
-                if (handler != null && isForMainFrame
-                        && CommonFlightsManager.INSTANCE.getFlightsProvider()
-                        .isFlightEnabled(CommonFlight.ENABLE_COMPLIANCE_REMEDIATION_RETURN)
-                        && ComplianceRemediationUrl.isSupported(url)) {
+                final boolean isComplianceLink = isForMainFrame && ComplianceRemediationUrl.isSupported(url);
+                final boolean remediationEnabled = isComplianceLink && CommonFlightsManager.INSTANCE
+                        .getFlightsProvider().isFlightEnabled(CommonFlight.ENABLE_COMPLIANCE_REMEDIATION_RETURN);
+                if (isComplianceLink) {
+                    recordComplianceRemediationFlight(remediationEnabled);
+                }
+                if (handler != null && remediationEnabled) {
                     if (!handler.tryLaunch()) {
-                        // Keep fallback and cancellation under the same request-owned dispatch gate.
+                        // If the management app cannot be launched, use website handling only while this request still owns authorization.
                         handler.runWebsiteFallback(() -> processWebsiteRequest(view, url));
                     }
                     return true;
                 }
                 Logger.info(methodTag,"It is an external website request");
+                // Preserve existing website handling when the remediation handoff does not apply.
                 processWebsiteRequest(view, url);
-            } else if (mComplianceRemediationHandler != null && isForMainFrame
-                    && CommonFlightsManager.INSTANCE.getFlightsProvider()
-                    .isFlightEnabled(CommonFlight.ENABLE_COMPLIANCE_REMEDIATION_RETURN)
-                    && ComplianceRemediationUrl.isComplianceRedirect(url)) {
-                // Handle compliance before generic msauth installation routing; a declined handoff
-                // must continue to the extracted website, not fall through to installation.
-                Logger.info(methodTag, "It is a compliance remediation redirect request.");
-                processComplianceRemediationRequest(view, url);
             } else if (isInstallRequestUrl(formattedURL)) {
+                if (isForMainFrame && ComplianceRemediationUrl.isComplianceRedirect(url)) {
+                    final boolean remediationEnabled = CommonFlightsManager.INSTANCE.getFlightsProvider()
+                            .isFlightEnabled(CommonFlight.ENABLE_COMPLIANCE_REMEDIATION_RETURN);
+                    recordComplianceRemediationFlight(remediationEnabled);
+                    if (mComplianceRemediationHandler != null && remediationEnabled) {
+                        Logger.info(methodTag, "It is a compliance remediation redirect request.");
+                        // Route msauth compliance links to remediation or their website, not app installation.
+                        processComplianceRemediationRequest(view, url);
+                        return true;
+                    }
+                }
                 Logger.info(methodTag,"It is an install request");
                 processInstallRequest(view, url);
             } else if (isWebCpUrl(formattedURL)) {
@@ -1433,23 +1441,73 @@ public class AzureActiveDirectoryWebViewClient extends OAuth2WebViewClient {
         mSwitchBrowserProtocolCoordinator.processSwitchBrowserRedirectAsync(url, mRequestUrl, mRedirectUrl);
     }
 
+    /** Observes both flight cohorts without changing compliance navigation handling. */
+    private void recordComplianceRemediationFlight(final boolean enabled) {
+        try {
+            if (!ProcessUtil.isRunningOnAuthService(getActivity())) {
+                return;
+            }
+            final Context context = getActivity() instanceof AuthorizationActivity
+                    ? ((AuthorizationActivity) getActivity()).getOtelContext() : null;
+            final Baggage baggage = context == null ? Baggage.empty() : BaggageExtension.fromContext(context);
+            final String callingPackage = baggage.getEntryValue(AttributeName.calling_package_name.name());
+            final Span span = OTelUtility.createSpanFromParent(
+                    SpanName.ComplianceRemediationRouting.name(), mSpanContext,
+                    callingPackage == null ? "" : callingPackage);
+            try {
+                span.setAttribute(AttributeName.compliance_remediation_flight_enabled.name(), enabled);
+                if (mUtid != null) {
+                    span.setAttribute(AttributeName.tenant_id.name(), mUtid);
+                }
+                String correlationId = mCorrelationId;
+                if (StringUtil.isNullOrEmpty(correlationId)) {
+                    correlationId = baggage.getEntryValue(AttributeName.correlation_id.name());
+                }
+                if (StringUtil.isNullOrEmpty(correlationId)) {
+                    correlationId = getFlowCorrelationId();
+                }
+                if (!StringUtil.isNullOrEmpty(correlationId)) {
+                    span.setAttribute(AttributeName.correlation_id.name(), correlationId);
+                }
+                span.setStatus(StatusCode.OK);
+            } finally {
+                span.end();
+            }
+        } catch (final RuntimeException exception) {
+            Logger.warn(TAG + ":recordComplianceRemediationFlight",
+                    "Cannot record compliance remediation flight status: " + exception.getClass().getSimpleName());
+        }
+    }
+
     /**
      * Owns an enabled msauth compliance redirect, including website continuation and invalid input.
+     * Validates the website destination only when the management-app handoff is unavailable.
      * Never lets a declined handoff fall through to generic broker-install handling.
      */
     private void processComplianceRemediationRequest(@NonNull final WebView view, @NonNull final String url) {
-        final String websiteUrl = ComplianceRemediationUrl.getWebsiteUrl(url);
-        if (websiteUrl == null) {
-            Logger.warn(TAG, "Compliance redirect has no valid website destination.");
-            view.stopLoading();
-            returnError(ErrorStrings.WEBCP_URI_INVALID, "Compliance redirect has no valid website destination.");
+        final ComplianceRemediationHandler handler = mComplianceRemediationHandler;
+        if (handler != null && handler.tryLaunch()) {
             return;
         }
-        final ComplianceRemediationHandler handler = mComplianceRemediationHandler;
-        if (handler == null) {
+
+        final Runnable websiteFallback = () -> {
+            final String websiteUrl = ComplianceRemediationUrl.getWebsiteUrl(url);
+            if (websiteUrl == null) {
+                Logger.warn(TAG, "Compliance redirect has no valid website destination.");
+                if (handler != null) {
+                    handler.recordInvalidWebsiteDestination();
+                }
+                view.stopLoading();
+                returnError(ErrorStrings.WEBCP_URI_INVALID, "Compliance redirect has no valid website destination.");
+                return;
+            }
             processWebsiteRequest(view, websiteUrl);
-        } else if (!handler.tryLaunch()) {
-            handler.runWebsiteFallback(() -> processWebsiteRequest(view, websiteUrl));
+        };
+
+        if (handler == null) {
+            websiteFallback.run();
+        } else {
+            handler.runWebsiteFallback(websiteFallback);
         }
     }
 

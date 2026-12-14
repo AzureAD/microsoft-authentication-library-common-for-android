@@ -185,9 +185,17 @@ public class WebViewAuthorizationFragment extends AuthorizationFragment {
      */
     private ActivityResultLauncher<Intent> mFileChooserLauncher;
 
+    /**
+     * Launches the management app and receives its return result.
+     * Uses an Activity Result contract for the launch and return.
+     */
     @Nullable
     private volatile ActivityResultLauncher<Intent> mComplianceRemediationLauncher;
 
+    /**
+     * Coordinates the management-app handoff, return handling and eSTS re-check
+     * for the active authorization request.
+     */
     @Nullable
     private volatile ComplianceRemediationHandler mComplianceRemediationHandler;
 
@@ -245,10 +253,12 @@ public class WebViewAuthorizationFragment extends AuthorizationFragment {
         }
         if (isBrokerRequest && CommonFlightsManager.INSTANCE.getFlightsProvider()
                 .isFlightEnabled(CommonFlight.ENABLE_COMPLIANCE_REMEDIATION_RETURN)) {
-            // Provisional POC transport; the Intune launch/return contract is not finalized.
+            // Register return handling for flight-enabled Broker requests and forward results to the active remediation handler.
             mComplianceRemediationLauncher = registerForActivityResult(
                     new ActivityResultContracts.StartActivityForResult(),
                     result -> {
+                        Logger.info(TAG + ":onComplianceRemediationResult",
+                                "Received management-app activity result. Result code: " + result.getResultCode());
                         final ComplianceRemediationHandler handler = mComplianceRemediationHandler;
                         if (handler != null) {
                             handler.onRemediationActivityResult(result.getResultCode());
@@ -1048,7 +1058,7 @@ public class WebViewAuthorizationFragment extends AuthorizationFragment {
             return;
         }
         Logger.info(TAG + ":clearComplianceRemediation",
-                "Releasing compliance remediation resources on the main thread.");
+                "Clearing compliance remediation. Reason: " + reason);
         if (handler != null) {
             handler.finishTelemetry();
             mComplianceRemediationHandler = null;

@@ -48,7 +48,7 @@ import java.util.function.Consumer
 import java.util.function.Supplier
 
 /**
- * Owns one outstanding provisional remediation handoff at a time, allowing sequential handoffs.
+ * Owns one outstanding compliance remediation handoff at a time, allowing sequential handoffs.
  *
  * The Fragment retains the original authorization request. A companion return only triggers a
  * recheck; this handler never decides whether authentication succeeded.
@@ -125,6 +125,16 @@ internal class ComplianceRemediationHandler(
         }
     }
 
+    /** Records a rejected website destination while the caller owns fallback dispatch. */
+    @MainThread
+    fun recordInvalidWebsiteDestination() {
+        recordEvent(WEBSITE_FALLBACK_EVENT, OUTCOME_FAILED, REASON_INVALID_WEBSITE_DESTINATION)
+    }
+
+    /**
+     * Runs [action] only while authorization is active and its WebView is available.
+     * Holds the dispatch lock so background invalidation cannot overtake the action.
+     */
     private inline fun withActiveAuthorization(action: () -> Unit) {
         synchronized(dispatchLock) {
             val webView = if (isInvalidated) null else activeWebView.get()
@@ -136,7 +146,7 @@ internal class ComplianceRemediationHandler(
         }
     }
 
-    /** Resolves and dispatches the provisional handoff; expected platform failures use fallback. */
+    /** Resolves and dispatches the management-app handoff; expected platform failures use fallback. */
     private fun launchRemediation(webView: WebView): Boolean {
         return try {
             val intent = resolveEligibleRemediationIntent()
@@ -365,6 +375,7 @@ internal class ComplianceRemediationHandler(
         private const val LAUNCH_EVENT = "compliance_remediation_launch"
         private const val RETURN_EVENT = "compliance_remediation_return"
         private const val RECHECK_EVENT = "compliance_remediation_recheck"
+        private const val WEBSITE_FALLBACK_EVENT = "compliance_remediation_website_fallback"
         private const val INTERRUPTED_EVENT = "compliance_remediation_interrupted"
 
         private const val ROUTE_MANAGEMENT_APP = "management_app"
@@ -388,12 +399,16 @@ internal class ComplianceRemediationHandler(
         private const val REASON_APP_UNAVAILABLE = "app_unavailable"
         private const val REASON_UNTRUSTED_SIGNER = "untrusted_signer"
         private const val REASON_INTENT_UNRESOLVED = "intent_unresolved"
+        private const val REASON_INVALID_WEBSITE_DESTINATION = "invalid_website_destination"
 
         private const val ANDROID_RESULT_OK = "ok"
         private const val ANDROID_RESULT_CANCELED = "canceled"
         private const val ANDROID_RESULT_OTHER = "other"
 
-        // TODO: Restore intune-remediation://compliance before PR; re-WPJ is for local testing only.
-        private const val COMPLIANCE_REMEDIATION_URI = "intune-remediation://re-wpj"
+        /**
+         * URI used to launch compliance remediation in the trusted management app.
+         * The launch and return contract remains subject to Intune CE/Company Portal confirmation.
+         */
+        private const val COMPLIANCE_REMEDIATION_URI = "intune-remediation://compliance"
     }
 }

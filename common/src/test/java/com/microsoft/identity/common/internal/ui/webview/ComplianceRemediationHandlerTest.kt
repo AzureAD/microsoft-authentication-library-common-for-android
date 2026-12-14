@@ -136,7 +136,7 @@ class ComplianceRemediationHandlerTest {
 
         verify(launcher, times(1)).launch(argThat {
             action == Intent.ACTION_VIEW && `package` == COMPANY_PORTAL_APP_PACKAGE_NAME &&
-                dataString == "intune-remediation://re-wpj"
+                dataString == "intune-remediation://compliance"
         })
         verify(webView, times(1)).stopLoading()
         verifyNoInteractions(recheck, errors)
@@ -400,6 +400,22 @@ class ComplianceRemediationHandlerTest {
         }
         assertFalse(handler.tryLaunch())
         verifyNoInteractions(launcher, webView)
+    }
+
+    @Test
+    fun invalidWebsiteFallbackRecordsFailureOnExistingRemediationSpan() {
+        installed = false
+        assertFalse(handler.tryLaunch())
+
+        handler.runWebsiteFallback { handler.recordInvalidWebsiteDestination() }
+
+        val failure = events.single { it.first == "compliance_remediation_website_fallback" }.second
+        assertEquals("failed", failure.get(AttributeKey.stringKey(AttributeName.operation_outcome.name)))
+        assertEquals("invalid_website_destination",
+            failure.get(AttributeKey.stringKey(AttributeName.compliance_remediation_reason.name)))
+        assertEquals(2, failure.size())
+        verify(spanFactory, times(1)).createSpanFromParent(any(), anyOrNull(), any())
+        verifyNoInteractions(launcher, webView, recheck, errors)
     }
 
     @Test

@@ -27,6 +27,8 @@ public enum SpanName {
     AcquireTokenInteractive,
     /** Flight-enabled remediation observation; its lifetime is not authentication/token latency. */
     ComplianceRemediation,
+    /** Main-frame Broker compliance-link observation for both flight cohorts, not remediation latency. */
+    ComplianceRemediationRouting,
     AcquireTokenSilent,
     SetScopeForDMAgentForFoci,
     GetAccounts,

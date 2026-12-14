@@ -27,9 +27,17 @@ import com.microsoft.identity.common.logging.Logger
 
 /** Recognizes compliance links; the caller applies Broker, flight and main-frame restrictions. */
 internal object ComplianceRemediationUrl {
+    /*
+     * Components of an msauth compliance redirect:
+     * msauth://compliance?intuneRedirectUrl=<encoded website URL>.
+     * The scheme and host identify the redirect; intuneRedirectUrl supplies
+     * the website destination for compliance continuation.
+     */
     private const val COMPLIANCE_SCHEME = "msauth"
     private const val COMPLIANCE_HOST = "compliance"
     private const val INTUNE_REDIRECT_URL = "intuneRedirectUrl"
+
+    /** Portal hosts supported for compliance remediation. */
     private val supportedHosts = setOf(
         "portal.manage-dogfood.microsoft.com",
         "portal.manage-selfhost.microsoft.com",

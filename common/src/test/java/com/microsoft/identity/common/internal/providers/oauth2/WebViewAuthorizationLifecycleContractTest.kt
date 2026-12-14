@@ -2,6 +2,7 @@
 // Licensed under the MIT License.
 package com.microsoft.identity.common.internal.providers.oauth2
 
+import android.app.Activity
 import android.content.Intent
 import android.app.admin.DevicePolicyManager
 import android.content.Context
@@ -49,6 +50,7 @@ import org.mockito.Mockito
 import org.mockito.kotlin.*
 import org.robolectric.Robolectric
 import org.robolectric.RobolectricTestRunner
+import org.robolectric.Shadows.shadowOf
 import org.robolectric.annotation.Config
 
 /** Drives the fragment's public view lifecycle with real state and mocked Android view boundaries. */
@@ -148,6 +150,46 @@ class WebViewAuthorizationLifecycleContractTest {
         val attached = attachFragmentWithoutView()
         attached.onCreateView(inflater, null, null)
         verify(clients.constructed().single(), never()).setComplianceRemediationHandler(anyOrNull())
+    }
+
+    @Test
+    fun registeredRemediationResultsReachHandlerOnlyBeforeCleanup() {
+        whenever(flights.isFlightEnabled(CommonFlight.ENABLE_COMPLIANCE_REMEDIATION_RETURN)).thenReturn(true)
+        Mockito.mockStatic(ProcessUtil::class.java).use { process ->
+            process.`when`<Boolean> { ProcessUtil.isRunningOnAuthService(activity) }.thenReturn(true)
+            val attached = attachFragmentWithoutView()
+            val handoff = mock<ComplianceRemediationHandler>()
+            WebViewAuthorizationFragment::class.java.getDeclaredField("mComplianceRemediationHandler").apply {
+                isAccessible = true
+                set(attached, handoff)
+            }
+            val launcher = WebViewAuthorizationFragment::class.java
+                .getDeclaredField("mComplianceRemediationLauncher").run {
+                    isAccessible = true
+                    @Suppress("UNCHECKED_CAST")
+                    get(attached) as ActivityResultLauncher<Intent>
+                }
+            launcher.launch(Intent("synthetic.COMPLIANCE_REMEDIATION"))
+            val firstRequest = shadowOf(activity).nextStartedActivityForResult
+
+            assertTrue(activity.activityResultRegistry.dispatchResult(
+                firstRequest.requestCode, Activity.RESULT_CANCELED, Intent()))
+
+            verify(handoff).onRemediationActivityResult(Activity.RESULT_CANCELED)
+            verifyNoMoreInteractions(handoff)
+
+            launcher.launch(Intent("synthetic.COMPLIANCE_REMEDIATION"))
+            val pendingRequest = shadowOf(activity).nextStartedActivityForResult
+            attached.onDestroyView()
+            verify(handoff).invalidate("view_destroyed")
+            verify(handoff).finishTelemetry()
+            Mockito.clearInvocations(handoff)
+
+            activity.activityResultRegistry.dispatchResult(
+                pendingRequest.requestCode, Activity.RESULT_OK, Intent())
+
+            verifyNoInteractions(handoff)
+        }
     }
 
     @Test
