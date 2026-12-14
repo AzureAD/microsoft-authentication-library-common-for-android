@@ -1,5 +1,5 @@
 # File: azure-pipelines\pull-request-validation\build-consumers.yml
-# Description: Test new common in ADAL / MSAL / Broker (assembleLocal and testLocalDebugUnitTest)
+# Description: Build MSAL and Broker with the tested Common merge.
 # https://docs.microsoft.com/en-us/azure/devops/organizations/accounts/use-personal-access-tokens-to-authenticate
 # Variable: 'commonBranchName' common branch to be used when running the pipeline manually
 # Variable: 'skipConsumerValidationLabel' PR label used to skip the checks in this pipeline
@@ -19,6 +19,8 @@ variables:
     value: ""
 - name: robolectricSdkVersion
   value: 28
+- name: consumerCheck
+  value: '--init-script "$(Pipeline.Workspace)/common-ci/azure-pipelines/pull-request-validation/verify-consumer.gradle"'
 - group: AndroidAuthClientAutomationSecrets
 - group: MSIDLABVARS
 - group: devex-ciam-test
@@ -54,67 +56,27 @@ stages:
     prLabels: $[ stageDependencies.getLabel.getLabelsJob.outputs['fetchPrCILabel.prLabels'] ]
   jobs:
   # setup
-  - job: setupBranch
-    displayName: Setup branch
+  - job: selectMsal
+    displayName: Select MSAL revision for both MSAL jobs
     condition: and( succeeded(), not(contains(variables['prLabels'], variables['skipConsumerValidationLabel'])) )
     steps:
-    - checkout: none
-    - task: PowerShell@2
-      name: setvarStep
-      displayName: Set var branch
-      inputs:
-        targetType: inline
-        script: |
-          $branch = switch ( '$(Build.Reason)' )
-          {
-              PullRequest
-              {
-                '$(System.PullRequest.SourceBranch)'
-              }
-              Manual
-              {
-                '$(commonBranchName)'
-              }
-              default
-              {
-                ''
-              }
-          }
-          Write-Output "$branch"
-          echo "##vso[task.setvariable variable=commonBranch;isOutput=true]$branch"
-    - powershell: |
-        if ("$(setvarStep.commonBranch)" -eq "") {
-          Write-Output "commonBranchName is not set using default common"
-        }
-        else{
-          Write-Output "Using common branch $(setvarStep.commonBranch) in consumers"
-        }
-      name: echovar
-      displayName: Echo branch name
+    - template: ../templates/steps/checkout-consumer.yml
+      parameters:
+        consumer: msal
+        resolveOnly: true
   # msal
   - job: msalValidation
     displayName: MSAL
     dependsOn:
-      - setupBranch
+      - selectMsal
     variables:
-      commonBranch: $[ dependencies.setupBranch.outputs['setvarStep.commonBranch'] ]  # map in the variable
+      msalRevision: $[ dependencies.selectMsal.outputs['selectConsumer.revision'] ]
     condition: and( succeeded(), not(contains(variables['prLabels'], variables['skipConsumerValidationLabel'])) )
     steps:
-    - checkout: msal
-      displayName: Checkout msal repository
-      clean: true
-      submodules: recursive
-      persistCredentials: True
-    - task: CmdLine@2
-      displayName: Checkout common submodule $(commonBranch)
-      inputs:
-        script: |
-          git fetch
-          git checkout $(commonBranch)
-          git pull
-          git status
-          git rev-parse HEAD
-        workingDirectory: $(Agent.BuildDirectory)/s/common
+    - template: ../templates/steps/checkout-consumer.yml
+      parameters:
+        consumer: msal
+        revision: $(msalRevision)
     - bash: |
         echo "##vso[task.setvariable variable=ENV_VSTS_MVN_CRED_USERNAME]VSTS"
         echo "##vso[task.setvariable variable=ENV_VSTS_MVN_CRED_ACCESSTOKEN]$(System.AccessToken)"
@@ -125,6 +87,7 @@ stages:
         jdkArchitecture: x64
         jdkVersionOption: "1.17"
         tasks: clean msal:assembleLocal
+        options: $(consumerCheck) -PverifyConsumer=msal
     - template: ../templates/steps/automation-cert.yml
     - task: Gradle@3
       displayName: Run msal Unit tests
@@ -138,26 +101,15 @@ stages:
   - job: msalAutomationAppValidation
     displayName: MSAL Automation App
     dependsOn:
-      - setupBranch
+      - selectMsal
     variables:
-      commonBranch: $[ dependencies.setupBranch.outputs['setvarStep.commonBranch'] ]  # map in the variable
+      msalRevision: $[ dependencies.selectMsal.outputs['selectConsumer.revision'] ]
     condition: and( succeeded(), not(contains(variables['prLabels'], variables['skipConsumerValidationLabel'])) )
     steps:
-    - checkout: msal
-      displayName: Checkout msal repository
-      clean: true
-      submodules: recursive
-      persistCredentials: True
-    - task: CmdLine@2
-      displayName: Checkout common submodule $(commonBranch)
-      inputs:
-        script: |
-          git fetch
-          git checkout $(commonBranch)
-          git pull
-          git status
-          git rev-parse HEAD
-        workingDirectory: $(Agent.BuildDirectory)/s/common
+    - template: ../templates/steps/checkout-consumer.yml
+      parameters:
+        consumer: msal
+        revision: $(msalRevision)
     - template: ../templates/steps/automation-cert.yml
     - task: Gradle@3
       displayName: Assemble msalautomationapp
@@ -165,45 +117,31 @@ stages:
         jdkArchitecture: x64
         jdkVersionOption: "1.17"
         tasks: clean msalautomationapp:assembleLocal
+        options: $(consumerCheck) -PverifyConsumer=msalautomationapp
   # broker
   - job: brokerValidation
     displayName: Broker
     cancelTimeoutInMinutes: 1
     timeoutInMinutes: 120
-    dependsOn:
-      - setupBranch
-    variables:
-      commonBranch: $[ dependencies.setupBranch.outputs['setvarStep.commonBranch'] ]  # map in the variable
     condition: and( succeeded(), not(contains(variables['prLabels'], variables['skipConsumerValidationLabel'])) )
     pool:
       name: MSSecurity-1ES-Build-Agents-Pool
       image: MSSecurity-1ES-Windows-2022
       os: windows
     steps:
-    - checkout: broker
-      displayName: Checkout broker repository
-      clean: true
-      submodules: recursive
-      persistCredentials: True
+    - template: ../templates/steps/checkout-consumer.yml
+      parameters:
+        consumer: broker
     - bash: |
         echo "##vso[task.setvariable variable=ENV_VSTS_MVN_CRED_USERNAME]VSTS"
         echo "##vso[task.setvariable variable=ENV_VSTS_MVN_CRED_ACCESSTOKEN]$(System.AccessToken)"
       displayName: 'Set VSTS Fields in Environment'
     - template: ../templates/steps/automation-cert.yml
-    - task: CmdLine@2
-      displayName: Checkout common submodule $(commonBranch)
-      inputs:
-        script: |
-          git fetch
-          git checkout $(commonBranch)
-          git pull
-          git status
-          git rev-parse HEAD
-        workingDirectory: $(Agent.BuildDirectory)/s/common
     - task: Gradle@3
       displayName: Assemble broker
       inputs:
         tasks: AADAuthenticator:clean AADAuthenticator:assembleLocal --build-cache --info
+        options: $(consumerCheck) -PverifyConsumer=AADAuthenticator
         publishJUnitResults: false
         jdkArchitecture: x64
         jdkVersionOption: "1.17"

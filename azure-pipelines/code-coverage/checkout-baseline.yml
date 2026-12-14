@@ -1,0 +1,19 @@
+# PRs use the exact merge being tested, never the moving tip of its target.
+# Manual/non-PR runs retain the existing dev repository resource.
+steps:
+- ${{ if eq(variables['Build.Reason'], 'PullRequest') }}:
+  - checkout: self
+    fetchDepth: 2
+    clean: true
+    persistCredentials: true
+  - bash: |
+      set -e
+      python azure-pipelines/code-coverage/pr_baseline.py --checkout
+      echo "##vso[task.setvariable variable=verified;isOutput=true]true"
+    name: baselineCheckout
+    displayName: Check out verified target-side merge parent
+- ${{ else }}:
+  - checkout: common-dev
+    clean: true
+    submodules: recursive
+    persistCredentials: true

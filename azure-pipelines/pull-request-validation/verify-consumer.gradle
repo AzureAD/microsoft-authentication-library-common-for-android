@@ -1,0 +1,42 @@
+import org.gradle.api.artifacts.component.ProjectComponentIdentifier
+import org.gradle.api.artifacts.result.ResolvedDependencyResult
+import org.gradle.api.tasks.compile.JavaCompile
+
+// Inspect the compile classpaths of the variants actually being assembled. A Common
+// task elsewhere in the graph (e.g. via testutils) does not prove a consumer uses it.
+if (gradle.parent == null) {
+    gradle.taskGraph.whenReady { graph ->
+        def root = gradle.rootProject
+        def consumer = root.project(":${root.property('verifyConsumer')}")
+        def compileTasks = graph.allTasks.findAll {
+            it.project == consumer && it instanceof JavaCompile &&
+                it.name ==~ /compileLocal.*JavaWithJavac/
+        }
+        if (compileTasks.empty) {
+            throw new GradleException("No local Android compile tasks selected for ${consumer.path}")
+        }
+        def chain = consumer.path == ':msalautomationapp' ? [':msal', ':common', ':common4j'] : [':common', ':common4j']
+        [':common', ':common4j'].each { path ->
+            def project = root.project(path)
+            if (project.projectDir.canonicalFile != root.file("common/${project.name}").canonicalFile ||
+                    !graph.allTasks.any { it.project == project && it instanceof JavaCompile }) {
+                throw new GradleException("Expected to compile ${path} from the tested Common checkout")
+            }
+        }
+        compileTasks.each { task ->
+            def variant = (task.name - 'compile' - 'JavaWithJavac').uncapitalize()
+            def config = consumer.configurations.getByName("${variant}CompileClasspath")
+            def component = config.incoming.resolutionResult.root
+            chain.each { path ->
+                def edge = component.dependencies.find {
+                    it instanceof ResolvedDependencyResult && it.selected.id instanceof ProjectComponentIdentifier &&
+                        it.selected.id.build.currentBuild && it.selected.id.projectPath == path
+                }
+                if (!edge) {
+                    throw new GradleException("${consumer.path}:${config.name}: ${component.id} must resolve project ${path}")
+                }
+                component = edge.selected
+            }
+        }
+    }
+}
