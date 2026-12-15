@@ -74,6 +74,7 @@ import com.microsoft.identity.common.internal.telemetry.OnboardingRecorderRegist
 import com.microsoft.identity.common.internal.telemetry.OnboardingTelemetryRecorder;
 import com.microsoft.identity.common.internal.ui.webview.AzureActiveDirectoryWebViewClient;
 import com.microsoft.identity.common.internal.ui.webview.ComplianceRemediationHandler;
+import com.microsoft.identity.common.internal.ui.webview.ComplianceRemediationTelemetry;
 import com.microsoft.identity.common.internal.ui.webview.ISendResultCallback;
 import com.microsoft.identity.common.internal.ui.webview.IUrlLoadTracker;
 import com.microsoft.identity.common.internal.ui.webview.OnPageLoadedCallback;
@@ -198,6 +199,7 @@ public class WebViewAuthorizationFragment extends AuthorizationFragment {
      */
     @Nullable
     private volatile ComplianceRemediationHandler mComplianceRemediationHandler;
+    private volatile ComplianceRemediationTelemetry mComplianceRemediationTelemetry;
 
     // This is used by LegacyFido2ApiManager to launch a PendingIntent received by the legacy API.
     private ActivityResultLauncher<LegacyFido2ApiObject> mFidoLauncher;
@@ -353,6 +355,13 @@ public class WebViewAuthorizationFragment extends AuthorizationFragment {
         }
         mAADWebViewClient = createAADWebViewClient(activity);
         final ActivityResultLauncher<Intent> remediationLauncher = mComplianceRemediationLauncher;
+        if (isBrokerRequest || remediationLauncher != null) {
+            if (mComplianceRemediationTelemetry == null) {
+                mComplianceRemediationTelemetry = new ComplianceRemediationTelemetry(
+                        activity, getCorrelationId(), mUtid);
+            }
+            mAADWebViewClient.setComplianceRemediationTelemetry(mComplianceRemediationTelemetry);
+        }
         if (remediationLauncher != null) {
             mComplianceRemediationHandler = new ComplianceRemediationHandler(
                     activity,
@@ -361,8 +370,7 @@ public class WebViewAuthorizationFragment extends AuthorizationFragment {
                     this::recheckComplianceAuthorization,
                     error -> new AuthorizationCompletionCallback()
                             .onChallengeResponseReceived(RawAuthorizationResult.fromThrowable(error)),
-                    getCorrelationId(),
-                    mUtid);
+                    mComplianceRemediationTelemetry);
             mAADWebViewClient.setComplianceRemediationHandler(mComplianceRemediationHandler);
         }
         setUpWebView(view, mAADWebViewClient);
@@ -1044,8 +1052,12 @@ public class WebViewAuthorizationFragment extends AuthorizationFragment {
     private void clearComplianceRemediation(@NonNull final String reason) {
         final ComplianceRemediationHandler handler = mComplianceRemediationHandler;
         final ActivityResultLauncher<Intent> launcher = mComplianceRemediationLauncher;
-        if (handler == null && launcher == null) {
+        final ComplianceRemediationTelemetry telemetry = mComplianceRemediationTelemetry;
+        if (handler == null && launcher == null && telemetry == null) {
             return;
+        }
+        if (telemetry != null) {
+            telemetry.invalidate();
         }
         if (handler != null) {
             handler.invalidate(reason);
@@ -1057,8 +1069,10 @@ public class WebViewAuthorizationFragment extends AuthorizationFragment {
             }
             return;
         }
-        Logger.info(TAG + ":clearComplianceRemediation",
-                "Clearing compliance remediation. Reason: " + reason);
+        if (handler != null || launcher != null) {
+            Logger.info(TAG + ":clearComplianceRemediation",
+                    "Clearing compliance remediation. Reason: " + reason);
+        }
         if (handler != null) {
             handler.finishTelemetry();
             mComplianceRemediationHandler = null;
@@ -1069,6 +1083,9 @@ public class WebViewAuthorizationFragment extends AuthorizationFragment {
         if (launcher != null) {
             launcher.unregister();
             mComplianceRemediationLauncher = null;
+        }
+        if (telemetry != null) {
+            telemetry.finish();
         }
     }
 

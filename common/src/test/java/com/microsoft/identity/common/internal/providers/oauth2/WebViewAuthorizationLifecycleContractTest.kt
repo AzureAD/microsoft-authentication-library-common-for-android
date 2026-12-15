@@ -124,6 +124,7 @@ class WebViewAuthorizationLifecycleContractTest {
                 val attached = attachFragmentWithoutView()
                 attached.onCreateView(inflater, null, null)
                 verify(clients.constructed().single(), never()).setComplianceRemediationHandler(anyOrNull())
+                verify(clients.constructed().single()).setComplianceRemediationTelemetry(any())
                 verifyNoInteractions(telemetry)
             }
         } finally {

@@ -87,6 +87,7 @@ class ComplianceRemediationHandlerTest {
     private val events = mutableListOf<Pair<String, Attributes>>()
     private var beforeActiveCheck: (() -> Unit)? = null
     private lateinit var handler: ComplianceRemediationHandler
+    private lateinit var telemetry: ComplianceRemediationTelemetry
     private lateinit var helpers: MockedConstruction<PackageHelper>
     private lateinit var validators: MockedConstruction<BrokerValidator>
 
@@ -114,10 +115,11 @@ class ComplianceRemediationHandlerTest {
         validators = Mockito.mockConstruction(BrokerValidator::class.java) { validator, _ ->
             whenever(validator.isSignedByKnownKeys(eq(COMPANY_PORTAL_APP_PACKAGE_NAME), any())).thenReturn(approvedSigner)
         }
+        telemetry = ComplianceRemediationTelemetry(activity, "synthetic-correlation", "synthetic-tenant")
         handler = ComplianceRemediationHandler(activity, launcher, {
             beforeActiveCheck?.invoke()
             if (active) webView else null
-        }, recheck, errors, "synthetic-correlation", "synthetic-tenant")
+        }, recheck, errors, telemetry)
     }
 
     @After
@@ -146,17 +148,21 @@ class ComplianceRemediationHandlerTest {
     }
 
     @Test
-    fun returnIsConsumedOnceAndAnotherExplicitLaunchCanReturn() {
+    fun routingAndSequentialHandoffsShareObservationAndConsumeEachReturnOnce() {
+        telemetry.recordNavigation(true, true, "browser_compliance")
         assertTrue(handler.tryLaunch())
         handler.onRemediationActivityResult()
-        assertEquals(listOf("compliance_remediation_launch", "compliance_remediation_return",
+        assertEquals(listOf("compliance_remediation_routing", "compliance_remediation_launch", "compliance_remediation_return",
             "compliance_remediation_recheck"), events.map { it.first })
         handler.onRemediationActivityResult()
         verify(recheck, times(1)).accept(webView)
 
+        telemetry.recordNavigation(true, true, "msauth_compliance")
         assertTrue(handler.tryLaunch())
         handler.onRemediationActivityResult()
         verify(recheck, times(2)).accept(webView)
+        verify(spanFactory).createSpanFromParent(eq("ComplianceRemediation"), anyOrNull(), any())
+        verify(span, never()).end()
     }
 
     @Test
@@ -164,6 +170,40 @@ class ComplianceRemediationHandlerTest {
         doAnswer { handler.onRemediationActivityResult() }.whenever(launcher).launch(any())
         assertTrue(handler.tryLaunch())
         verify(recheck).accept(webView)
+    }
+
+    @Test
+    fun synchronousTerminalRecheckRecordsDispatchBeforeEndingObservation() {
+        doAnswer {
+            handler.invalidate()
+            handler.finishTelemetry()
+            verify(span, never()).end()
+            null
+        }.whenever(recheck).accept(webView)
+        assertTrue(handler.tryLaunch())
+        handler.onRemediationActivityResult(Activity.RESULT_OK)
+
+        val order = inOrder(span)
+        order.verify(span).addEvent(eq("compliance_remediation_recheck"), any<Attributes>())
+        order.verify(span).end()
+    }
+
+    @Test
+    fun synchronousReturnAndTerminalRecheckRetainLaunchEventBeforeEnding() {
+        doAnswer {
+            handler.invalidate()
+            handler.finishTelemetry()
+            null
+        }.whenever(recheck).accept(webView)
+        doAnswer { handler.onRemediationActivityResult(Activity.RESULT_OK) }
+            .whenever(launcher).launch(any())
+
+        assertTrue(handler.tryLaunch())
+
+        val order = inOrder(span)
+        order.verify(span).addEvent(eq("compliance_remediation_launch"), any<Attributes>())
+        order.verify(span).end()
+        assertTrue(events.any { it.first == "compliance_remediation_recheck" })
     }
 
     @Test
@@ -559,7 +599,7 @@ class ComplianceRemediationHandlerTest {
             span
         }
         val ownedHandler = ComplianceRemediationHandler(authorizationActivity, launcher, { webView },
-            recheck, errors, "request-correlation", "request-tenant")
+            recheck, errors, ComplianceRemediationTelemetry(authorizationActivity, "request-correlation", "request-tenant"))
         try {
             Context.root().with(Span.wrap(ambient)).makeCurrent().use {
                 assertTrue(ownedHandler.tryLaunch())

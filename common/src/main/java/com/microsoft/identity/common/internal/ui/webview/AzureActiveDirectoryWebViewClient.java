@@ -210,6 +210,7 @@ public class AzureActiveDirectoryWebViewClient extends OAuth2WebViewClient {
     /** Handles compliance remediation for the active authorization request. */
     @Nullable
     private ComplianceRemediationHandler mComplianceRemediationHandler;
+    private ComplianceRemediationTelemetry mComplianceRemediationTelemetry;
 
     /**
      * The most recent {@code https} main-frame URL observed by this WebView, used as the trusted
@@ -678,6 +679,11 @@ public class AzureActiveDirectoryWebViewClient extends OAuth2WebViewClient {
         mComplianceRemediationHandler = handler;
     }
 
+    /** Shares the authorization request's lazy observation with its optional handoff handler. */
+    public void setComplianceRemediationTelemetry(@NonNull final ComplianceRemediationTelemetry telemetry) {
+        mComplianceRemediationTelemetry = telemetry;
+    }
+
     /**
      * Interpret and take action on a redirect url.
      * This function will return true in every case save 1.  That is, when the URL is none of:
@@ -754,7 +760,7 @@ public class AzureActiveDirectoryWebViewClient extends OAuth2WebViewClient {
                 final boolean remediationEnabled = isComplianceLink && CommonFlightsManager.INSTANCE
                         .getFlightsProvider().isFlightEnabled(CommonFlight.ENABLE_COMPLIANCE_REMEDIATION_RETURN);
                 if (isComplianceLink) {
-                    recordComplianceRemediationFlight(remediationEnabled);
+                    recordComplianceRemediationFlight(remediationEnabled, "browser_compliance");
                 }
                 if (handler != null && remediationEnabled) {
                     if (!handler.tryLaunch()) {
@@ -769,8 +775,10 @@ public class AzureActiveDirectoryWebViewClient extends OAuth2WebViewClient {
             } else if (isInstallRequestUrl(formattedURL)) {
                 if (isForMainFrame && ComplianceRemediationUrl.isComplianceRedirect(url)) {
                     final boolean remediationEnabled = CommonFlightsManager.INSTANCE.getFlightsProvider()
-                            .isFlightEnabled(CommonFlight.ENABLE_COMPLIANCE_REMEDIATION_RETURN);
-                    recordComplianceRemediationFlight(remediationEnabled);
+                            .isFlightEnabled(CommonFlight.ENABLE_COMPLIANCE_REMEDIATION_RETURN)
+                            && CommonFlightsManager.INSTANCE.getFlightsProvider()
+                            .isFlightEnabled(CommonFlight.ENABLE_MSAUTH_COMPLIANCE_REMEDIATION_RETURN);
+                    recordComplianceRemediationFlight(remediationEnabled, "msauth_compliance");
                     if (mComplianceRemediationHandler != null && remediationEnabled) {
                         Logger.info(methodTag, "It is a compliance remediation redirect request.");
                         // Route msauth compliance links to remediation or their website, not app installation.
@@ -1441,38 +1449,17 @@ public class AzureActiveDirectoryWebViewClient extends OAuth2WebViewClient {
         mSwitchBrowserProtocolCoordinator.processSwitchBrowserRedirectAsync(url, mRequestUrl, mRedirectUrl);
     }
 
-    /** Observes both flight cohorts without changing compliance navigation handling. */
-    private void recordComplianceRemediationFlight(final boolean enabled) {
+    /** Observes eligible navigation on the request's shared span without changing routing. */
+    private void recordComplianceRemediationFlight(
+            final boolean enabled,
+            @NonNull final String redirectType) {
         try {
-            if (!ProcessUtil.isRunningOnAuthService(getActivity())) {
+            if (mComplianceRemediationTelemetry == null
+                    || !ProcessUtil.isRunningOnAuthService(getActivity())) {
                 return;
             }
-            final Context context = getActivity() instanceof AuthorizationActivity
-                    ? ((AuthorizationActivity) getActivity()).getOtelContext() : null;
-            final Baggage baggage = context == null ? Baggage.empty() : BaggageExtension.fromContext(context);
-            final String callingPackage = baggage.getEntryValue(AttributeName.calling_package_name.name());
-            final Span span = OTelUtility.createSpanFromParent(
-                    SpanName.ComplianceRemediationRouting.name(), mSpanContext,
-                    callingPackage == null ? "" : callingPackage);
-            try {
-                span.setAttribute(AttributeName.compliance_remediation_flight_enabled.name(), enabled);
-                if (mUtid != null) {
-                    span.setAttribute(AttributeName.tenant_id.name(), mUtid);
-                }
-                String correlationId = mCorrelationId;
-                if (StringUtil.isNullOrEmpty(correlationId)) {
-                    correlationId = baggage.getEntryValue(AttributeName.correlation_id.name());
-                }
-                if (StringUtil.isNullOrEmpty(correlationId)) {
-                    correlationId = getFlowCorrelationId();
-                }
-                if (!StringUtil.isNullOrEmpty(correlationId)) {
-                    span.setAttribute(AttributeName.correlation_id.name(), correlationId);
-                }
-                span.setStatus(StatusCode.OK);
-            } finally {
-                span.end();
-            }
+            mComplianceRemediationTelemetry.recordNavigation(
+                    enabled, mComplianceRemediationHandler != null, redirectType);
         } catch (final RuntimeException exception) {
             Logger.warn(TAG + ":recordComplianceRemediationFlight",
                     "Cannot record compliance remediation flight status: " + exception.getClass().getSimpleName());

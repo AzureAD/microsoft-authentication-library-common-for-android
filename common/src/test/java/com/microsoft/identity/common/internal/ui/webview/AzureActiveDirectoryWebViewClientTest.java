@@ -754,35 +754,50 @@ public class AzureActiveDirectoryWebViewClientTest {
     @Test
     @Config(shadows = {ShadowProcessUtil.class})
     public void testComplianceRemediationRoutingRecordsEnabledFlightBeforeHandoff() throws ClientException {
-        assertComplianceRemediationRoutingFlight(true);
+        assertComplianceRemediationRoutingFlight(true, true);
     }
 
     @Test
     @Config(shadows = {ShadowProcessUtil.class})
-    public void testComplianceRemediationRoutingRecordsDisabledFlightWithoutHandler() throws ClientException {
-        assertComplianceRemediationRoutingFlight(false);
+    public void testComplianceRemediationRoutingRecordsDisabledMasterWithEnabledMsauthFlight() throws ClientException {
+        assertComplianceRemediationRoutingFlight(false, true);
     }
 
-    private void assertComplianceRemediationRoutingFlight(final boolean enabled) throws ClientException {
-        setComplianceRemediationFlight(enabled);
+    @Test
+    @Config(shadows = {ShadowProcessUtil.class})
+    public void testComplianceRemediationRoutingDisabledMsauthFlightPreservesBrowserHandoff() throws ClientException {
+        assertComplianceRemediationRoutingFlight(true, false);
+    }
+
+    @Test
+    @Config(shadows = {ShadowProcessUtil.class})
+    public void testComplianceRemediationRoutingBothFlightsDisabledPreservesLegacyHandling() throws ClientException {
+        assertComplianceRemediationRoutingFlight(false, false);
+    }
+
+    private void assertComplianceRemediationRoutingFlight(final boolean enabled, final boolean msauthEnabled)
+            throws ClientException {
+        setComplianceRemediationFlights(enabled, msauthEnabled);
         final IAuthorizationCompletionCallback callback = Mockito.mock(IAuthorizationCompletionCallback.class);
         final AzureActiveDirectoryWebViewClient client = Mockito.spy(
                 buildClientWithRedirectUri(callback, TEST_REDIRECT_URI));
         Mockito.doNothing().when(client).processWebsiteRequest(any(), anyString());
+        final ComplianceRemediationTelemetry observation =
+                new ComplianceRemediationTelemetry(mActivity, null, "homeTenantId");
+        client.setComplianceRemediationTelemetry(observation);
+        final CapturingSpanFactory telemetry = new CapturingSpanFactory(SpanName.ComplianceRemediation.name());
+        OTelUtility.setSpanFactory(telemetry);
         final ComplianceRemediationHandler handler = Mockito.mock(ComplianceRemediationHandler.class);
-        if (enabled) {
-            when(handler.tryLaunch()).thenReturn(true);
-            client.setComplianceRemediationHandler(handler);
-        }
+        when(handler.tryLaunch()).thenReturn(true);
+        client.setComplianceRemediationHandler(handler);
         final String website = "browser://portal.manage.microsoft.com/?portalAction=Compliance";
         for (final String url : Arrays.asList(website, "msauth://compliance?intuneRedirectUrl="
                 + Uri.encode("https://portal.manage.microsoft.com/?portalAction=Compliance"))) {
-            final CapturingSpanFactory telemetry = new CapturingSpanFactory(SpanName.ComplianceRemediationRouting.name());
-            OTelUtility.setSpanFactory(telemetry);
-            if (enabled) {
+            final boolean navigationEnabled = enabled && (url.equals(website) || msauthEnabled);
+            if (navigationEnabled) {
                 Mockito.doAnswer(invocation -> {
                     assertNotNull(telemetry.captured());
-                    assertEquals(1, telemetry.captured().mEndCount);
+                    assertEquals(0, telemetry.captured().mEndCount);
                     return true;
                 }).when(handler).tryLaunch();
             }
@@ -792,18 +807,32 @@ public class AzureActiveDirectoryWebViewClientTest {
             final RecordingSpan span = telemetry.captured();
             assertNotNull(span);
             assertEquals(enabled, span.attribute(AttributeName.compliance_remediation_flight_enabled.name()));
+            final Attributes routing = span.mEvents.get(
+                    span.mEventNames.lastIndexOf("compliance_remediation_routing"));
+            assertEquals(url.equals(website) ? "browser_compliance" : "msauth_compliance",
+                    routing.get(AttributeKey.stringKey(AttributeName.compliance_remediation_redirect_type.name())));
+            assertEquals(navigationEnabled ? "native_handling" : "legacy_handling",
+                    routing.get(AttributeKey.stringKey(AttributeName.operation_outcome.name())));
+            assertEquals(navigationEnabled,
+                    routing.get(AttributeKey.booleanKey(AttributeName.compliance_remediation_flight_enabled.name())));
             assertEquals("homeTenantId", span.attribute(AttributeName.tenant_id.name()));
-            assertEquals(StatusCode.OK, span.statusCode());
-            assertEquals(1, span.mEndCount);
+            assertEquals(0, span.mEndCount);
         }
+        observation.finish();
+        assertEquals(1, telemetry.captured().mEndCount);
         if (enabled) {
-            Mockito.verify(handler, Mockito.times(2)).tryLaunch();
+            Mockito.verify(handler, Mockito.times(msauthEnabled ? 2 : 1)).tryLaunch();
             Mockito.verify(client, never()).processWebsiteRequest(any(), anyString());
-            Mockito.verifyNoInteractions(callback);
         } else {
             Mockito.verify(client).processWebsiteRequest(mMockWebView, website);
-            Mockito.verify(callback).onChallengeResponseReceived(any(RawAuthorizationResult.class));
             Mockito.verifyNoInteractions(handler);
+            Mockito.verify(CommonFlightsManager.INSTANCE.getFlightsProvider(), never())
+                    .isFlightEnabled(CommonFlight.ENABLE_MSAUTH_COMPLIANCE_REMEDIATION_RETURN);
+        }
+        if (enabled && msauthEnabled) {
+            Mockito.verifyNoInteractions(callback);
+        } else {
+            Mockito.verify(callback).onChallengeResponseReceived(any(RawAuthorizationResult.class));
         }
     }
 
@@ -814,7 +843,8 @@ public class AzureActiveDirectoryWebViewClientTest {
         setComplianceRemediationFlight(false);
         final AzureActiveDirectoryWebViewClient client = Mockito.spy(mWebViewClient);
         Mockito.doNothing().when(client).processWebsiteRequest(any(), anyString());
-        final CapturingSpanFactory telemetry = new CapturingSpanFactory(SpanName.ComplianceRemediationRouting.name());
+        client.setComplianceRemediationTelemetry(new ComplianceRemediationTelemetry(mActivity, null, null));
+        final CapturingSpanFactory telemetry = new CapturingSpanFactory(SpanName.ComplianceRemediation.name());
         OTelUtility.setSpanFactory(telemetry);
         final String complianceUrl = "browser://portal.manage.microsoft.com/?portalAction=Compliance";
         final WebResourceRequest subframe = remediationNavigation(complianceUrl);
@@ -826,6 +856,7 @@ public class AzureActiveDirectoryWebViewClientTest {
                 remediationNavigation("browser://example.test/?portalAction=Compliance")));
         final AzureActiveDirectoryWebViewClient redirectClient = buildClientWithRedirectUri(
                 Mockito.mock(IAuthorizationCompletionCallback.class), "msauth://compliance");
+        redirectClient.setComplianceRemediationTelemetry(new ComplianceRemediationTelemetry(mActivity, null, null));
         assertTrue(redirectClient.shouldOverrideUrlLoading(mMockWebView,
                 remediationNavigation("msauth://compliance?code=synthetic-code&state=synthetic-state")));
 
@@ -837,7 +868,8 @@ public class AzureActiveDirectoryWebViewClientTest {
         setComplianceRemediationFlight(false);
         final AzureActiveDirectoryWebViewClient client = Mockito.spy(mWebViewClient);
         Mockito.doNothing().when(client).processWebsiteRequest(any(), anyString());
-        final CapturingSpanFactory telemetry = new CapturingSpanFactory(SpanName.ComplianceRemediationRouting.name());
+        client.setComplianceRemediationTelemetry(new ComplianceRemediationTelemetry(mActivity, null, null));
+        final CapturingSpanFactory telemetry = new CapturingSpanFactory(SpanName.ComplianceRemediation.name());
         OTelUtility.setSpanFactory(telemetry);
         try (MockedStatic<ProcessUtil> process = Mockito.mockStatic(ProcessUtil.class)) {
             process.when(() -> ProcessUtil.isRunningOnAuthService(any())).thenReturn(false);
@@ -866,10 +898,13 @@ public class AzureActiveDirectoryWebViewClientTest {
                 host, Mockito.mock(IAuthorizationCompletionCallback.class), url -> { },
                 TEST_REDIRECT_URI, Mockito.mock(SwitchBrowserProtocolCoordinator.class), "homeTenantId", false));
         Mockito.doNothing().when(client).processWebsiteRequest(any(), anyString());
+        final ComplianceRemediationTelemetry observation =
+                new ComplianceRemediationTelemetry(host, null, "homeTenantId");
+        client.setComplianceRemediationTelemetry(observation);
         final Span span = Mockito.mock(Span.class);
         try (MockedStatic<OTelUtility> factory = Mockito.mockStatic(OTelUtility.class)) {
             factory.when(() -> OTelUtility.createSpanFromParent(
-                    SpanName.ComplianceRemediationRouting.name(), parent, "com.example.caller")).thenReturn(span);
+                    SpanName.ComplianceRemediation.name(), parent, "com.example.caller")).thenReturn(span);
 
             assertTrue(client.shouldOverrideUrlLoading(mMockWebView,
                     remediationNavigation("browser://portal.manage.microsoft.com/?portalAction=Compliance")));
@@ -877,6 +912,8 @@ public class AzureActiveDirectoryWebViewClientTest {
             Mockito.verify(span).setAttribute(AttributeName.compliance_remediation_flight_enabled.name(), false);
             Mockito.verify(span).setAttribute(AttributeName.correlation_id.name(), "request-correlation");
             Mockito.verify(span).setAttribute(AttributeName.tenant_id.name(), "homeTenantId");
+            Mockito.verify(span, never()).end();
+            observation.finish();
             Mockito.verify(span).end();
         }
     }
@@ -887,24 +924,34 @@ public class AzureActiveDirectoryWebViewClientTest {
         setComplianceRemediationFlight(false);
         final AzureActiveDirectoryWebViewClient client = Mockito.spy(mWebViewClient);
         Mockito.doNothing().when(client).processWebsiteRequest(any(), anyString());
+        final ComplianceRemediationTelemetry observation =
+                new ComplianceRemediationTelemetry(mActivity, null, null);
+        client.setComplianceRemediationTelemetry(observation);
         final Span span = Mockito.mock(Span.class);
         Mockito.doThrow(new IllegalStateException("telemetry")).when(span)
                 .setAttribute(AttributeName.compliance_remediation_flight_enabled.name(), false);
         final String url = "browser://portal.manage.microsoft.com/?portalAction=Compliance";
         try (MockedStatic<OTelUtility> factory = Mockito.mockStatic(OTelUtility.class)) {
             factory.when(() -> OTelUtility.createSpanFromParent(
-                    SpanName.ComplianceRemediationRouting.name(), null, "")).thenReturn(span);
+                    SpanName.ComplianceRemediation.name(), SpanContext.getInvalid(), "")).thenReturn(span);
 
             assertTrue(client.shouldOverrideUrlLoading(mMockWebView, remediationNavigation(url)));
 
             Mockito.verify(client).processWebsiteRequest(mMockWebView, url);
+            observation.finish();
             Mockito.verify(span).end();
         }
     }
 
     private void setComplianceRemediationFlight(final boolean enabled) {
+        setComplianceRemediationFlights(enabled, true);
+    }
+
+    private void setComplianceRemediationFlights(final boolean enabled, final boolean msauthEnabled) {
         final IFlightsProvider flights = Mockito.mock(IFlightsProvider.class);
         when(flights.isFlightEnabled(CommonFlight.ENABLE_COMPLIANCE_REMEDIATION_RETURN)).thenReturn(enabled);
+        when(flights.isFlightEnabled(CommonFlight.ENABLE_MSAUTH_COMPLIANCE_REMEDIATION_RETURN))
+                .thenReturn(msauthEnabled);
         final MockCommonFlightsManager manager = new MockCommonFlightsManager();
         manager.setMockCommonFlightsProvider(flights);
         CommonFlightsManager.INSTANCE.initializeCommonFlightsManager(manager);

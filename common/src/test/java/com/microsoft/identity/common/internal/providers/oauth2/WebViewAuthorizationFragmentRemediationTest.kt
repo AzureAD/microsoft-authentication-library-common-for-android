@@ -23,14 +23,20 @@
 package com.microsoft.identity.common.internal.providers.oauth2
 
 import android.content.Intent
+import android.app.Activity
 import android.os.Build
 import android.os.Looper
 import androidx.activity.result.ActivityResultLauncher
 import com.microsoft.identity.common.internal.ui.webview.AzureActiveDirectoryWebViewClient
 import com.microsoft.identity.common.internal.ui.webview.ComplianceRemediationHandler
+import com.microsoft.identity.common.internal.ui.webview.ComplianceRemediationTelemetry
+import com.microsoft.identity.common.java.opentelemetry.DefaultOTelSpanFactory
+import com.microsoft.identity.common.java.opentelemetry.IOTelSpanFactory
+import com.microsoft.identity.common.java.opentelemetry.OTelUtility
 import com.microsoft.identity.common.java.providers.RawAuthorizationResult
 import com.microsoft.identity.common.java.util.ported.LocalBroadcaster
 import com.microsoft.identity.common.java.util.ported.PropertyBag
+import io.opentelemetry.api.trace.Span
 import org.junit.Assert.*
 import org.junit.Test
 import org.junit.runner.RunWith
@@ -74,6 +80,52 @@ class WebViewAuthorizationFragmentRemediationTest {
         verify(handler).finishTelemetry()
         verify(launcher, times(1)).unregister()
         verify(client, times(1)).setComplianceRemediationHandler(null)
+    }
+
+    @Test
+    fun disabledCohortWithoutHandlerClosesOnceAndCannotReopenAfterTeardown() {
+        val span = mock<Span>()
+        val factory = mock<IOTelSpanFactory>()
+        whenever(factory.createSpanFromParent(any(), anyOrNull(), any())).thenReturn(span)
+        OTelUtility.setSpanFactory(factory)
+        try {
+            val telemetry = ComplianceRemediationTelemetry(mock<Activity>(), null, null)
+            setField("mComplianceRemediationTelemetry", telemetry)
+            telemetry.recordNavigation(false, false, "browser_compliance")
+            verify(span, never()).end()
+
+            fragment.propertyBagFromAuthorizationResult(
+                RawAuthorizationResult.fromResultCode(RawAuthorizationResult.ResultCode.CANCELLED))
+            fragment.onDestroyView()
+            telemetry.recordNavigation(true, true, "msauth_compliance")
+
+            verify(span).end()
+            verify(factory).createSpanFromParent(eq("ComplianceRemediation"), anyOrNull(), eq(""))
+            verifyNoInteractions(handler, launcher)
+        } finally {
+            OTelUtility.setSpanFactory(DefaultOTelSpanFactory())
+        }
+    }
+
+    @Test
+    fun backgroundCompletionInvalidatesDisabledObservationBeforeMainThreadFinalization() {
+        val telemetry = mock<ComplianceRemediationTelemetry>()
+        setField("mComplianceRemediationTelemetry", telemetry)
+        val executor = Executors.newSingleThreadExecutor()
+        try {
+            executor.submit {
+                fragment.propertyBagFromAuthorizationResult(
+                    RawAuthorizationResult.fromResultCode(RawAuthorizationResult.ResultCode.SDK_CANCELLED))
+            }.get(5, TimeUnit.SECONDS)
+
+            verify(telemetry).invalidate()
+            verify(telemetry, never()).finish()
+            shadowOf(Looper.getMainLooper()).idle()
+            verify(telemetry).finish()
+            verifyNoInteractions(handler, launcher)
+        } finally {
+            executor.shutdownNow()
+        }
     }
 
     @Test

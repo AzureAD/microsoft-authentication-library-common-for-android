@@ -35,15 +35,9 @@ import com.microsoft.identity.common.adal.internal.AuthenticationConstants.Broke
 import com.microsoft.identity.common.internal.broker.BrokerValidator
 import com.microsoft.identity.common.internal.broker.PackageHelper
 import com.microsoft.identity.common.internal.platform.DeviceManagementAppResolver
-import com.microsoft.identity.common.internal.providers.oauth2.AuthorizationActivity
 import com.microsoft.identity.common.java.opentelemetry.AttributeName
-import com.microsoft.identity.common.java.opentelemetry.OTelUtility
-import com.microsoft.identity.common.java.opentelemetry.SpanName
 import com.microsoft.identity.common.logging.Logger
-import io.opentelemetry.api.baggage.Baggage
 import io.opentelemetry.api.common.Attributes
-import io.opentelemetry.api.trace.Span
-import io.opentelemetry.context.Context
 import java.util.function.Consumer
 import java.util.function.Supplier
 
@@ -65,8 +59,7 @@ internal class ComplianceRemediationHandler(
     private val activeWebView: Supplier<WebView?>,
     private val recheckAuthorization: Consumer<WebView>,
     private val reportRecheckError: Consumer<Throwable>,
-    private val correlationId: String?,
-    private val tenantId: String?,
+    private val telemetry: ComplianceRemediationTelemetry,
 ) {
     /** Main-thread admission flag; set before launch to allow a synchronous return callback. */
     private var isAwaitingRemediationResult = false
@@ -75,14 +68,6 @@ internal class ComplianceRemediationHandler(
     private var terminationReason: String? = null
     /** Serializes dispatch with invalidation, without holding the gate during target resolution. */
     private val dispatchLock = Any()
-    /** Captured request context and parent, independent of ambient context at launch time. */
-    private val requestContext = (activity as? AuthorizationActivity)?.otelContext ?: Context.root()
-    private val requestParent = (activity as? AuthorizationActivity)?.spanContext
-        ?: Span.fromContext(requestContext).spanContext
-    /** Prevents initialization retries or a new span after observation has ended. */
-    private var telemetryStarted = false
-    /** One lazy observation across sequential handoffs; null before initialization or after cleanup. */
-    private var telemetrySpan: Span? = null
     /** Monotonic milliseconds after launch returns; null until dispatch timing is observable. */
     private var dispatchedAt: Long? = null
     /** Whether this handler has lost permission to launch remediation or recheck authorization. */
@@ -94,12 +79,14 @@ internal class ComplianceRemediationHandler(
      * Unexpected preparation/launch failures propagate.
      */
     @MainThread
-    fun tryLaunch(): Boolean {
+    fun tryLaunch(): Boolean = telemetry.observe { tryLaunchInternal() }
+
+    private fun tryLaunchInternal(): Boolean {
         if (isInvalidated) {
             Logger.info(TAG, "Skipping remediation handoff: authorization ownership was invalidated.")
             return false
         }
-        startTelemetry()
+        telemetry.start(true)
         val webView = activeWebView.get()
         if (webView == null) {
             Logger.info(TAG, "Skipping remediation handoff: no active authorization WebView.")
@@ -119,9 +106,11 @@ internal class ComplianceRemediationHandler(
     /** Runs existing website handling only while this request still owns authorization dispatch. */
     @MainThread
     fun runWebsiteFallback(fallback: Runnable) {
-        withActiveAuthorization {
-            recordRoute(ROUTE_WEBSITE)
-            fallback.run()
+        telemetry.observe {
+            withActiveAuthorization {
+                recordRoute(ROUTE_WEBSITE)
+                fallback.run()
+            }
         }
     }
 
@@ -198,6 +187,10 @@ internal class ComplianceRemediationHandler(
     @MainThread
     @JvmOverloads
     fun onRemediationActivityResult(resultCode: Int = Int.MIN_VALUE) {
+        telemetry.observe { handleRemediationActivityResult(resultCode) }
+    }
+
+    private fun handleRemediationActivityResult(resultCode: Int) {
         if (isInvalidated) {
             Logger.info(TAG, "Ignoring remediation return: authorization ownership was invalidated.")
             recordReturn(resultCode, OUTCOME_IGNORED_INACTIVE, REASON_CLOSED_REQUEST)
@@ -257,14 +250,9 @@ internal class ComplianceRemediationHandler(
     fun finishTelemetry() {
         if (isAwaitingRemediationResult) {
             recordEvent(INTERRUPTED_EVENT, OUTCOME_INTERRUPTED, terminationReason)
+            isAwaitingRemediationResult = false
         }
-        val span = telemetrySpan ?: return
-        telemetrySpan = null
-        try {
-            span.end()
-        } catch (exception: RuntimeException) {
-            Logger.warn(TAG, "Cannot finish compliance remediation telemetry: ${exception.javaClass.simpleName}")
-        }
+        telemetry.finish()
     }
 
     /** Returns a package-targeted Intent only after owner, availability, signer and resolution checks. */
@@ -299,29 +287,6 @@ internal class ComplianceRemediationHandler(
         return intent
     }
 
-    /** Starts request-parented observation once; telemetry failure must not block remediation. */
-    private fun startTelemetry() {
-        if (telemetryStarted) return
-        telemetryStarted = true
-        try {
-            val baggage = Baggage.fromContext(requestContext)
-            val callingPackage = baggage.getEntryValue(AttributeName.calling_package_name.name).orEmpty()
-            requestContext.makeCurrent().use {
-                telemetrySpan = OTelUtility.createSpanFromParent(
-                    SpanName.ComplianceRemediation.name, requestParent, callingPackage,
-                )
-            }
-            (correlationId ?: baggage.getEntryValue(AttributeName.correlation_id.name))?.let {
-                telemetrySpan?.setAttribute(AttributeName.correlation_id.name, it)
-            }
-            tenantId?.let { telemetrySpan?.setAttribute(AttributeName.tenant_id.name, it) }
-            // Admission captured the effective enabled flight at the navigation boundary.
-            telemetrySpan?.setAttribute(AttributeName.compliance_remediation_flight_enabled.name, true)
-        } catch (exception: RuntimeException) {
-            Logger.warn(TAG, "Cannot initialize compliance remediation telemetry: ${exception.javaClass.simpleName}")
-        }
-    }
-
     /** Records a bounded Android result; duration is omitted when dispatch time was not observed. */
     private fun recordReturn(
         resultCode: Int,
@@ -350,23 +315,12 @@ internal class ComplianceRemediationHandler(
 
     /** Latest routing outcome, not a history of all handoffs in this authorization request. */
     private fun recordRoute(route: String) {
-        try {
-            telemetrySpan?.setAttribute(AttributeName.compliance_remediation_route.name, route)
-        } catch (exception: RuntimeException) {
-            Logger.warn(TAG, "Cannot record compliance remediation route: ${exception.javaClass.simpleName}")
-        }
+        telemetry.recordRoute(route)
     }
 
     /** Adds diagnostics only to an existing span; never creates or reopens observation. */
     private fun recordEvent(name: String, outcome: String, reason: String? = null, extra: Attributes = Attributes.empty()) {
-        val span = telemetrySpan ?: return
-        try {
-            val attributes = extra.toBuilder().put(AttributeName.operation_outcome.name, outcome)
-            reason?.let { attributes.put(AttributeName.compliance_remediation_reason.name, it) }
-            span.addEvent(name, attributes.build())
-        } catch (exception: RuntimeException) {
-            Logger.warn(TAG, "Cannot record compliance remediation telemetry: ${exception.javaClass.simpleName}")
-        }
+        telemetry.recordEvent(name, outcome, reason, extra)
     }
 
     private companion object {
