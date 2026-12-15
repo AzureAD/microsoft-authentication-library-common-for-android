@@ -169,14 +169,6 @@ public enum CommonFlight implements IFlightConfig {
             type = FlagType.KILL_SWITCH)
     SWITCH_BROWSER_PROTOCOL_REQUIRES_STATE("SwitchBrowserProtocolRequiresState", true),
 
-    /**
-     * Flight to enable adding x-client-MN and x-client-WPAvailable extra query parameters
-     */
-    @FlightMeta(
-            owner = "fadidurah",
-            type = FlagType.RELEASE)
-    ENABLE_AM_API_WORKPROFILE_EXTRA_QUERY_PARAMETERS("EnableAmApiWorkProfileExtraQueryParameters", true),
-
     /** Flight to enable the new key generation without PURPOSE_WRAP_KEY. Default is true.
      * This is applicable for API >= 23
      */

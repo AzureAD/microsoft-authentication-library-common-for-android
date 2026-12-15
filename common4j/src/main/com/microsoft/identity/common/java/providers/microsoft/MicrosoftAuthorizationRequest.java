@@ -26,8 +26,6 @@ import com.google.gson.annotations.Expose;
 import com.google.gson.annotations.SerializedName;
 import com.microsoft.identity.common.java.WarningType;
 import com.microsoft.identity.common.java.exception.ClientException;
-import com.microsoft.identity.common.java.flighting.CommonFlight;
-import com.microsoft.identity.common.java.flighting.CommonFlightsManager;
 import com.microsoft.identity.common.java.platform.Device;
 import com.microsoft.identity.common.java.providers.oauth2.AuthorizationRequest;
 import com.microsoft.identity.common.java.providers.oauth2.DefaultStateGenerator;
@@ -198,16 +196,9 @@ public abstract class MicrosoftAuthorizationRequest<T extends MicrosoftAuthoriza
         mDiagnosticCPU = Device.getCpu();
 
 
-        // If the flight is enabled, set the fields
-        if (CommonFlightsManager.INSTANCE.getFlightsProvider().isFlightEnabled(CommonFlight.ENABLE_AM_API_WORKPROFILE_EXTRA_QUERY_PARAMETERS)) {
-            mDiagnosticMN = Device.getManufacturer();
-            mDiagnosticReleaseOS = Device.getAndroidReleaseOs();
-            mWorkProfileAvailable = Device.isInPersonalProfileButClouddpcWorkProfileAvailable();
-        } else {
-            mDiagnosticMN = null;
-            mDiagnosticReleaseOS = null;
-            mWorkProfileAvailable = null;
-        }
+        mDiagnosticMN = Device.getManufacturer();
+        mDiagnosticReleaseOS = Device.getAndroidReleaseOs();
+        mWorkProfileAvailable = Device.isInPersonalProfileButClouddpcWorkProfileAvailable();
     }
 
     public abstract static class Builder<B extends MicrosoftAuthorizationRequest.Builder<B>> extends AuthorizationRequest.Builder<B> {
