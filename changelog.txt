@@ -1,6 +1,6 @@
 vNext
 ----------
-- [MINOR] Add default-off Broker WebView compliance remediation return for browser portal links and msauth compliance redirects, with a default-off msauth sub-flight under the shared master flight, cancellation-safe website continuation and original-request recheck, shared management-app resolution and one request-owned ComplianceRemediation observation for both flight cohorts with bounded redirect-type attribution; the Intune launch/return contract remains provisional.
+- [PATCH] Avoid false-positive CI coverage failures when covered code is deleted without losing coverage in retained or added code.
 - [PATCH] Retire the EnableAuthTabForSwitchBrowser flight; Switch Browser uses Auth Tab when the browser package is nonblank, supported and a registered provider returns a strategy, otherwise Custom Tabs, Fixes AB#3848505
 - [MINOR] Enforce direct Android log checks for Common production sources.
 - [MINOR] Route Common production Android logs through existing loggers.
