@@ -59,7 +59,10 @@ stages:
           jdkVersionOption: 1.17
       - script: tree "$(Build.SourcesDirectory)" /F /A
         displayName: 'Print File Structure Tree'
-      - publish: $(Build.SourcesDirectory)/common4j/build/reports/jacoco/test/jacocoTestReport.xml
+      - template: ../templates/steps/collect-changed-files.yml
+        parameters:
+          outputDir: $(Build.SourcesDirectory)/common4j/build/reports/jacoco/test
+      - publish: $(Build.SourcesDirectory)/common4j/build/reports/jacoco/test
         artifact: jacocoReport
         displayName: 'Publish JaCoCo Report Artifact (PR Branch)'
       - task: PublishCodeCoverageResults@1
