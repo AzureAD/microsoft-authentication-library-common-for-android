@@ -7,6 +7,8 @@ name: $(date:yyyyMMdd)$(rev:.r)
 trigger: none
 variables:
   - group: devex-ciam-test
+  - name: coverageBaseRevision
+    value: $[ resources.repositories['common-dev'].version ]
 
 resources:
   repositories:
@@ -52,7 +54,7 @@ stages:
         displayName: Run the unit tests.
         inputs:
           cwd: $(Build.SourcesDirectory)/common-java-root
-          tasks: common4j:jacocoTestReport flight-governance:test -Psugar=true -PmockApiUrl=$(MOCK_API_URL) -PnativeAuthConfigString=$(NATIVE_AUTH_CONFIG_STRING)
+          tasks: common4j:jacocoTestReport flight-governance:test direct-log-lint:test -Psugar=true -PmockApiUrl=$(MOCK_API_URL) -PnativeAuthConfigString=$(NATIVE_AUTH_CONFIG_STRING)
           javaHomeOption: JDKVersion
           jdkVersionOption: 1.17
       - script: tree "$(Build.SourcesDirectory)" /F /A
@@ -142,6 +144,7 @@ stages:
   - template: ../code-coverage/compare-code-coverage.yml
     parameters:
       commonRepoAlias: self
+      baseSourceRevision: $(coverageBaseRevision)
       dependsOn:
         - build_and_test
 ...

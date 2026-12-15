@@ -428,6 +428,13 @@ public enum CommonFlight implements IFlightConfig {
             type = FlagType.KILL_SWITCH)
     ENABLE_SOVEREIGN_CLOUD_INSTANCE_DISCOVERY("EnableSovereignCloudInstanceDiscovery", true),
 
+    /** Validates cloud-specific token endpoints using trusted cloud metadata. */
+    @FlightMeta(
+            owner = "cesaracosta",
+            type = FlagType.KILL_SWITCH,
+            premortem = "docs/premortem/VALIDATE_CLOUD_TOKEN_ENDPOINT-Premortem.md")
+    VALIDATE_CLOUD_TOKEN_ENDPOINT("ValidateCloudTokenEndpoint", true),
+
     /**
      * Flight to use getApplicationEnabledSetting() instead of ApplicationInfo.enabled
      * in PackageHelper.isPackageInstalledAndEnabled().
@@ -461,14 +468,6 @@ public enum CommonFlight implements IFlightConfig {
             type = FlagType.KILL_SWITCH)
     ENABLE_SERVER_CLIENT_DATA_TELEMETRY("EnableServerClientDataTelemetry", true),
 
-    /**
-     * Flight to enable Auth Tab for the switch browser feature.
-     */
-    @FlightMeta(
-            owner = "pedroro",
-            type = FlagType.RELEASE)
-    ENABLE_AUTH_TAB_FOR_SWITCH_BROWSER("EnableAuthTabForSwitchBrowser", true),
-    
     /**
      * Kill switch for strict redirect-URI matching in
      * AzureActiveDirectoryWebViewClient.isRedirectUrl. Default on; turn off via
