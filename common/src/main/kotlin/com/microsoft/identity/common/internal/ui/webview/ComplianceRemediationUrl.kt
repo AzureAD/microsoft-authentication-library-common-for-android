@@ -94,7 +94,7 @@ internal object ComplianceRemediationUrl {
         ) {
             null
         } else {
-            val builder = website.buildUpon()
+            val builder = website.normalizeScheme().buildUpon()
             for (name in uri.queryParameterNames) {
                 if (name.isNotEmpty() && name != INTUNE_REDIRECT_URL) {
                     for (value in uri.getQueryParameters(name)) {
