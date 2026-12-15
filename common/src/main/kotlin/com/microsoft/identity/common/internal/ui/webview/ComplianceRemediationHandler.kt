@@ -363,6 +363,6 @@ internal class ComplianceRemediationHandler(
          * URI used to launch compliance remediation in the trusted management app.
          * The launch and return contract remains subject to Intune CE/Company Portal confirmation.
          */
-        private const val COMPLIANCE_REMEDIATION_URI = "intune-remediation://compliance"
+        private const val COMPLIANCE_REMEDIATION_URI = "intune-remediation://re-wpj"
     }
 }
