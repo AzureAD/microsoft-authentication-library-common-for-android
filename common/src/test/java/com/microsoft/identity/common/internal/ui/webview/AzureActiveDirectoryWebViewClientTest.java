@@ -412,6 +412,9 @@ public class AzureActiveDirectoryWebViewClientTest {
         assertTrue(client.shouldOverrideUrlLoading(mMockWebView, request));
 
         Mockito.verify(client).processWebsiteRequest(mMockWebView, url);
+        client.setComplianceRemediationHandler(null);
+        assertTrue(client.shouldOverrideUrlLoading(mMockWebView, request));
+        Mockito.verify(client, Mockito.times(2)).processWebsiteRequest(mMockWebView, url);
         Mockito.verifyNoInteractions(handler);
     }
 
@@ -664,7 +667,7 @@ public class AzureActiveDirectoryWebViewClientTest {
 
     @Test
     public void testComplianceRemediationProtocolDisabledPreservesLegacyHandling() throws ClientException {
-        setComplianceRemediationFlight(false);
+        setComplianceRemediationFlights(true, false);
         final IAuthorizationCompletionCallback callback = Mockito.mock(IAuthorizationCompletionCallback.class);
         final AzureActiveDirectoryWebViewClient client = Mockito.spy(
                 buildClientWithRedirectUri(callback, TEST_REDIRECT_URI));
@@ -675,6 +678,9 @@ public class AzureActiveDirectoryWebViewClientTest {
         assertTrue(client.shouldOverrideUrlLoading(mMockWebView, remediationNavigation(url)));
 
         Mockito.verify(callback).onChallengeResponseReceived(any(RawAuthorizationResult.class));
+        client.setComplianceRemediationHandler(null);
+        assertTrue(client.shouldOverrideUrlLoading(mMockWebView, remediationNavigation(url)));
+        Mockito.verify(callback, Mockito.times(2)).onChallengeResponseReceived(any(RawAuthorizationResult.class));
         Mockito.verifyNoInteractions(handler);
         Mockito.verify(client, never()).processWebsiteRequest(any(), anyString());
     }

@@ -210,6 +210,7 @@ public class AzureActiveDirectoryWebViewClient extends OAuth2WebViewClient {
     /** Handles compliance remediation for the active authorization request. */
     @Nullable
     private ComplianceRemediationHandler mComplianceRemediationHandler;
+    private boolean mComplianceRemediationRequestClosed;
     private ComplianceRemediationTelemetry mComplianceRemediationTelemetry;
 
     /**
@@ -672,10 +673,14 @@ public class AzureActiveDirectoryWebViewClient extends OAuth2WebViewClient {
 
     /**
      * Attaches or detaches the authorization Fragment's flight-enabled remediation handler.
+     * Detaching an attached handler permanently closes remediation on this client.
      *
      * @param handler the request-owned handoff handler, or null to detach it.
      */
     public void setComplianceRemediationHandler(@Nullable final ComplianceRemediationHandler handler) {
+        if (handler == null && mComplianceRemediationHandler != null) {
+            mComplianceRemediationRequestClosed = true;
+        }
         mComplianceRemediationHandler = handler;
     }
 
@@ -759,6 +764,11 @@ public class AzureActiveDirectoryWebViewClient extends OAuth2WebViewClient {
                 final boolean isComplianceLink = isForMainFrame && ComplianceRemediationUrl.isSupported(url);
                 final boolean remediationEnabled = isComplianceLink && CommonFlightsManager.INSTANCE
                         .getFlightsProvider().isFlightEnabled(CommonFlight.ENABLE_COMPLIANCE_REMEDIATION_RETURN);
+                if (remediationEnabled && mComplianceRemediationRequestClosed) {
+                    Logger.info(methodTag,
+                            "Consuming compliance navigation for a closed authorization request.");
+                    return true;
+                }
                 if (isComplianceLink) {
                     recordComplianceRemediationFlight(remediationEnabled, "browser_compliance");
                 }
@@ -778,6 +788,11 @@ public class AzureActiveDirectoryWebViewClient extends OAuth2WebViewClient {
                             .isFlightEnabled(CommonFlight.ENABLE_COMPLIANCE_REMEDIATION_RETURN)
                             && CommonFlightsManager.INSTANCE.getFlightsProvider()
                             .isFlightEnabled(CommonFlight.ENABLE_MSAUTH_COMPLIANCE_REMEDIATION_RETURN);
+                    if (remediationEnabled && mComplianceRemediationRequestClosed) {
+                        Logger.info(methodTag,
+                                "Consuming compliance navigation for a closed authorization request.");
+                        return true;
+                    }
                     recordComplianceRemediationFlight(remediationEnabled, "msauth_compliance");
                     if (mComplianceRemediationHandler != null && remediationEnabled) {
                         Logger.info(methodTag, "It is a compliance remediation redirect request.");

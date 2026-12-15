@@ -195,6 +195,16 @@ class ComplianceRemediationCancellationTest {
     }
 
     @Test
+    fun cancellationAfterCleanupConsumesBrowserComplianceNavigation() {
+        assertPostCleanupNavigationConsumed(portal)
+    }
+
+    @Test
+    fun cancellationAfterCleanupConsumesCustomComplianceNavigation() {
+        assertPostCleanupNavigationConsumed(complianceRedirect)
+    }
+
+    @Test
     fun cancellationBetweenHandlerDecisionAndBrowserFallbackConsumesTheNavigation() {
         cancelBeforeFallback(portal)
     }
@@ -267,6 +277,17 @@ class ComplianceRemediationCancellationTest {
 
         assertTrue(client.browserAttempts.isEmpty())
         assertTrue(fragment.results.isEmpty())
+    }
+
+    private fun assertPostCleanupNavigationConsumed(url: String) {
+        cancelAuthorization()
+        shadowOf(Looper.getMainLooper()).idle()
+        verify(launcher).unregister()
+
+        assertTrue(client.shouldOverrideUrlLoading(webView, navigation(url)))
+
+        assertNoContinuationAfterCancellation()
+        verify(launcher, never()).launch(any())
     }
 
     private fun cancelBeforeFallback(url: String) {
