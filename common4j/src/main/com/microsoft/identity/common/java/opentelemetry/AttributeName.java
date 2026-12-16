@@ -799,6 +799,30 @@ public enum AttributeName {
      */
     passkey_operation_type,
 
+    /** Whether both endpoint inventories are configured. Boolean. DataClassification: SystemMetadata. */
+    passkey_endpoint_policy_configured,
+
+    /** Original-request endpoint verdict (PasskeyEndpointPolicy.Result). DataClassification: SystemMetadata. */
+    passkey_incoming_endpoint_result,
+
+    /** Response endpoint verdict (PasskeyEndpointPolicy.Result). DataClassification: SystemMetadata. */
+    passkey_submit_endpoint_result,
+
+    /** AAD_CLOUD, OTHER or UNAVAILABLE; never a host name. DataClassification: SystemMetadata. */
+    passkey_incoming_host_class,
+
+    /** AAD_CLOUD, OTHER or UNAVAILABLE; never a host name. DataClassification: SystemMetadata. */
+    passkey_submit_host_class,
+
+    /** CREDENTIAL, OTHER or UNAVAILABLE; never a raw path. DataClassification: SystemMetadata. */
+    passkey_submit_route_class,
+
+    /** Effective enforcement at admission. Boolean. DataClassification: SystemMetadata. */
+    passkey_endpoint_policy_enforced,
+
+    /** ALLOW, WOULD_REJECT or BLOCK. DataClassification: SystemMetadata. */
+    passkey_endpoint_policy_action,
+
     /**
      * Passkey DOM exception name (if any).
      */

@@ -62,6 +62,7 @@ import com.microsoft.identity.common.internal.ui.webview.authux.AuthUxBridgeSess
 import com.microsoft.identity.common.internal.broker.PackageHelper;
 import com.microsoft.identity.common.internal.fido.FidoChallenge;
 import com.microsoft.identity.common.internal.fido.AuthFidoChallengeHandler;
+import com.microsoft.identity.common.internal.fido.PasskeyEndpointPolicy;
 import com.microsoft.identity.common.internal.fido.IFidoManager;
 import com.microsoft.identity.common.internal.fido.LegacyFido2ApiManager;
 import com.microsoft.identity.common.internal.fido.FidoManagerFactory;
@@ -697,6 +698,10 @@ public class AzureActiveDirectoryWebViewClient extends OAuth2WebViewClient {
             } else if (isPasskeyUrl(formattedURL)) {
                 Logger.info(methodTag,"WebView detected request for passkey protocol.");
                 final FidoChallenge challenge = FidoChallenge.createFromRedirectUri(url);
+                if (CommonFlightsManager.INSTANCE.getFlightsProvider()
+                        .isFlightEnabled(CommonFlight.ENABLE_PASSKEY_ENDPOINT_POLICY_OBSERVATION)) {
+                    evaluatePasskeyEndpointPolicy(challenge);
+                }
                 final Activity currentActivity = getActivity();
                 final Context oTelContext = currentActivity instanceof AuthorizationActivity ? ((AuthorizationActivity)currentActivity).getOtelContext() : null;
                 // The legacyManager should only be getting added if the device is on Android 13 or lower and the library is MSAL/OneAuth with fragment or dialog mode.
@@ -802,6 +807,44 @@ public class AzureActiveDirectoryWebViewClient extends OAuth2WebViewClient {
             view.stopLoading();
         }
         return true;
+    }
+
+
+    /**
+     * Evaluates the request URL and challenge submit endpoint before passkey provider selection,
+     * recording the policy results in a dedicated span.
+     * <p>
+     * The caller gates this method on {@link CommonFlight#ENABLE_PASSKEY_ENDPOINT_POLICY_OBSERVATION}.
+     * When {@link CommonFlight#ENFORCE_PASSKEY_ENDPOINT_POLICY} is disabled, policy mismatches are
+     * observed without changing challenge processing. When enabled, mismatches throw before any
+     * provider is selected or challenge response is sent. The span is always ended.
+     *
+     * @param challenge the parsed passkey challenge whose submit endpoint is evaluated
+     * @throws ClientException if enforcement is enabled and either endpoint violates the policy
+     */
+    private void evaluatePasskeyEndpointPolicy(@NonNull final FidoChallenge challenge) throws ClientException {
+        final boolean enforced = CommonFlightsManager.INSTANCE.getFlightsProvider()
+                .isFlightEnabled(CommonFlight.ENFORCE_PASSKEY_ENDPOINT_POLICY);
+        final Activity activity = getActivity();
+        final Context oTelContext = activity instanceof AuthorizationActivity
+                ? ((AuthorizationActivity) activity).getOtelContext() : null;
+        final String callingPackageName = oTelContext == null ? null
+                : BaggageExtension.fromContext(oTelContext)
+                        .getEntryValue(AttributeName.calling_package_name.name());
+        // App-specific sampling needs the caller attribute before the span is started.
+        final Span span = StringUtil.isNullOrEmpty(callingPackageName)
+                ? createSpanWithAttributesFromParent(SpanName.ProcessPasskeyEndpointPolicy.name())
+                : populateSpanAttributesFromParent(OTelUtility.createSpanFromParent(
+                        SpanName.ProcessPasskeyEndpointPolicy.name(), mSpanContext, callingPackageName));
+        try {
+            PasskeyEndpointPolicy.DEFAULT.evaluateAndRecord(mRequestUrl, challenge, span, enforced);
+            span.setStatus(StatusCode.OK);
+        } catch (final ClientException exception) {
+            span.setStatus(StatusCode.ERROR);
+            throw exception;
+        } finally {
+            span.end();
+        }
     }
 
     /**
@@ -2518,6 +2561,15 @@ public class AzureActiveDirectoryWebViewClient extends OAuth2WebViewClient {
      */
     private Span createSpanWithAttributesFromParent(@NonNull final String spanName) {
         final Span span = OTelUtility.createSpanFromParent(spanName, mSpanContext);
+        return populateSpanAttributesFromParent(span);
+    }
+
+    /**
+     * Adds parent metadata to an already-created span without changing its sampling decision.
+     * @param span span receiving tenant, caller, and correlation attributes.
+     * @return the supplied span.
+     */
+    private Span populateSpanAttributesFromParent(@NonNull final Span span) {
         if (mUtid != null) {
             span.setAttribute(AttributeName.tenant_id.name(), mUtid);
         }
