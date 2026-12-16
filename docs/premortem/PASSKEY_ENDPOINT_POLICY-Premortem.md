@@ -1,206 +1,211 @@
 <!-- Copyright (c) Microsoft Corporation. All rights reserved. Licensed under the MIT License. -->
 
-# Flight governance document: native PassKey endpoint policy
-
-This is the shared pre-mortem for the Common policy and its Broker integration.
+# Native PassKey endpoint policy premortem
 
 ## Ownership and scope
 
-- Accountable person/team: prsaminathan / Android authentication.
-- Reviewers: Pending human review before release.
-- Flight constant and ECS key:
-  - `ENABLE_PASSKEY_ENDPOINT_POLICY_OBSERVATION` / `EnablePasskeyEndpointPolicyObservation`.
-  - `ENFORCE_PASSKEY_ENDPOINT_POLICY` / `EnforcePasskeyEndpointPolicy`.
-- Type: Observation is a Kill Switch; enforcement is a Release flight.
-- Code default and affected consumers/providers: Observation ON, enforcement OFF.
-  Common's host-installed provider supplies overrides in Broker. Without one,
-  MSAL/OneAuth app processes use compile-time defaults; Broker ECS cannot disable
-  their observation. The flights are defined only in Common. After
-  AndroidBrokerFlightsManager initialization, Broker's ECS provider reads the
-  same keys and falls back to Common's defaults for absent/invalid configuration;
-  no duplicate BrokerFlight definitions are required.
-- Work item / change: AB#3851638; native `urn:http-auth:PassKey` authentication only.
+- **Owner:** prsaminathan / Android authentication
+- **Reviewers:** Android Auth SDK and release owners before rollout
+- **Flights and ECS keys:**
+  - `CommonFlight.ENABLE_PASSKEY_ENDPOINT_POLICY_OBSERVATION` / `EnablePasskeyEndpointPolicyObservation`
+  - `CommonFlight.ENFORCE_PASSKEY_ENDPOINT_POLICY` / `EnforcePasskeyEndpointPolicy`
+- **Type:** Observation kill switch and enforcement release flight
+- **Code defaults:** Observation ON, enforcement OFF
+- **Consumers:** Common's embedded-WebView native passkey authentication in Broker
+  and MSAL/OneAuth app processes; consumers must adopt the updated Common dependency.
+- **Configuration:** Broker uses its ECS flight provider after initialization,
+  falling back to Common's defaults for missing or invalid settings. Separate app
+  processes without a custom flight provider use Common's compile-time defaults;
+  Broker ECS does not control them.
+- **Work item and release decisions:** [AB#3851638](https://dev.azure.com/IdentityDivision/Engineering/_workitems/edit/3851638)
 
 ## Purpose and expected behavior
 
-Independently check the original authorization-request host and response
-HTTPS host/exact raw path against supported native-authentication inventories.
-Queries do not affect endpoint identity. Approved aliases may respond to a
-different listed host, including another cloud. This does not authorize the
-current WebView page or bind the relying party/source cloud to the destination.
-Registration-bridge policies are unchanged.
+The policy independently validates two endpoints before native passkey provider
+selection:
 
-Observation ON/enforcement OFF records bounded policy verdicts and continues
-legacy authentication, including error responses. Both ON reject unsupported
-endpoints locally before provider selection or any response forwarding.
-Observation OFF skips all policy work and enforcement, including policy spans,
-even if the enforcement flight is ON.
+- Original authorization-request URL: Must be a structurally valid HTTPS URL
+  with a host in the incoming-host allowlist.
+- Challenge submit URL: Must be a structurally valid HTTPS URL whose host and
+  exact raw path match the response-endpoint allowlist, such as
+  `https://login.microsoftonline.com/common/credential`.
 
-`evaluateAndRecord()` coordinates independent incoming/submit endpoint evaluators,
-records both verdicts through `recordPolicyResults()`, then enforces the decision.
-Each URL is parsed once. Malformed submit fields are recorded without throwing
-in shadow mode; enforcement records the verdicts before rejecting. This internal
-separation does not change the inventories, telemetry schema, or flight behavior.
-Policy mismatches also emit a non-PII warning containing only the enforcement
-boolean and incoming/submit verdict enums. Allowed evaluations add no policy log;
-URLs, hosts, query strings, and challenge data are never included in this warning.
+Both require absolute HTTPS URLs, no userinfo, fragment, or backslash, and an
+absent or 443 port. Host matching ignores case. Submit paths are case-sensitive
+and are not decoded or normalized. Query parameters are ignored for endpoint
+matching but preserved when forwarding a response.
 
-When activity baggage supplies a caller package, the policy span includes it at
-creation so Broker's app-specific sampler can select the intended override.
-Missing caller metadata preserves the existing creation path. Tenant/correlation
-attributes and parent context are retained; unrelated spans keep their existing
-creation-time sampling behavior.
+The two hosts do not need to match or belong to the same cloud, provided each
+passes its own checks. These checks do not validate the current WebView page,
+the relying party, or the relationship between the source and destination.
+Passkey registration policies are unchanged.
+
+The effective flight settings determine the behavior:
+
+- Observation ON, enforcement OFF (shadow mode): Record the verdicts, including
+  `WOULD_REJECT` for mismatches, and continue existing challenge handling.
+- Observation ON, enforcement ON: Record both verdicts, then reject if either
+  check fails. Rejection happens before provider selection or forwarding any
+  passkey response to the submit URL.
+- Observation OFF: Skip all policy evaluation, warnings, spans, and enforcement,
+  even when the enforcement flight is ON.
+
+For challenges that reach the policy, malformed submit fields are recorded
+without a policy rejection in shadow mode. Challenge parsing occurs before the
+policy gate and can still fail through existing error handling. Mismatch warnings
+contain only the enforcement setting and verdict enums, never raw endpoint or
+challenge data.
 
 ## Risks and mitigations
 
-| Failure scenario | Expected impact | Detection | Mitigation |
-|------------------|-----------------|-----------|------------|
-| Legitimate endpoint/path not listed | Enforcement interrupts authentication | WOULD_REJECT/BLOCK reasons and legitimate-flow tests | Observe before enforcement; disable enforcement and review exact inventory |
-| URI interpretation differs from WebView | Routing checks may be bypassed | Malformed/encoded URI fixtures and device validation | Strict absolute HTTPS, default/443 port, no userinfo/fragment/backslash, exact raw path |
-| Observation affects legacy behavior | Authentication regression before enforcement | Shadow-versus-disabled tests and existing Fido outcomes | Disable observation where supported; fix before widening |
-| Policy telemetry is absent or misread | False confidence or false auth-failure rate | Export/sampler checks; distinguish policy verdicts from Fido outcome | Register all eight attributes in Broker; verify receiving build and sampling; do not treat WOULD_REJECT as auth failure |
-| Common change is not adopted | Shipped Broker remains unprotected | Packaged Common revision and effective flight check | Verify adoption before claiming protection |
-| Rollback is assumed to cancel active work | An admitted ceremony may still respond | Toggle-between/during-attempt validation | Rollback affects later admissions, not already-dispatched work |
-| Accepted response URL redirects | Initial check alone does not establish final header destination | Authorized real-WebView redirect validation | Record behavior/gap before enforcement; revisit design if necessary |
+| Risk | Impact | Detection | Mitigation |
+|---|---|---|---|
+| Legitimate URL fails an allowlist or strict URL/path check | Enforcement blocks an otherwise working sign-in | Review WOULD_REJECT/BLOCK verdicts; test legitimate hosts, paths, and URL variants | Validate shadow results before enforcement; disable enforcement if legitimate traffic is blocked and review the rejected case |
 
 ## Production monitoring
 
-- Dashboard/query and responsible monitor: Use the existing telemetry store;
-  final schema-verified queries and named release monitor are pending.
-  Inspect `ProcessPasskeyEndpointPolicy` action, incoming/submit result,
-  inventory-configured and effective enforcement; use existing Fido
-  outcomes/duration as supporting legitimate-flow evidence.
-- Baseline, expected signal, and cohort/version filters: Compare equivalent
-  builds/cohorts; shadow mismatches do not block. Broker companion sampling/export
-  verification is required. Broker samples `ProcessPasskeyEndpointPolicy` at 100%
-  by default, independently of parent decisions and equally for all actions;
-  existing span/app ECS overrides can change this. No new dashboard or general
-  metrics framework.
-- Success and rollback thresholds: Before enforcement, review legitimate
-  mismatches and agree release-owner stop conditions. A confirmed policy-caused
-  legitimate-flow regression requires stopping expansion and rollback review.
-  Numerical thresholds and observation duration remain pending, not fabricated.
-- Monitoring limitations: Policy rates use observed policy evaluations.
-  Blocked attempts have no Fido ceremony; independently sampled span counts are
-  not an unbiased completion ratio. Missing traffic/export is not zero failures.
-  Bounded classifications cannot discover exact unknown endpoints.
+The `ProcessPasskeyEndpointPolicy` span records bounded endpoint verdicts:
+`ALLOW` when both endpoints pass, `WOULD_REJECT` for an observation-mode mismatch,
+and `BLOCK` when enforcement rejects the challenge before provider selection.
+Policy attributes contain no raw URL, hostname, query string, or challenge data.
+They are read from the `Payload` column on the span row.
+
+Run these read-only queries in `ad-accounts-android-otel` on
+`https://idsharedeus2.kusto.windows.net/`. Set `brokerPackage` and `brokerVersion`
+to the emitting app and release being monitored; empty values include all
+packages or versions. Other Common consumers need their own telemetry validation.
+
+First confirm that an updated consumer has emitted a known policy evaluation.
+Then count observed verdicts within the same app/version cohort. No rows or blank
+verdicts do not establish that validation passed or that authentication is healthy.
+
+```kql
+let startTime = ago(2h);
+let endTime = now();
+let brokerPackage = "";
+let brokerVersion = "";
+android_spans
+| where EventInfo_Time between (startTime .. endTime)
+| where span_name == "ProcessPasskeyEndpointPolicy"
+| where isempty(brokerPackage) or active_broker_package_name == brokerPackage
+| where isempty(brokerVersion) or broker_version == brokerVersion
+| extend action=tostring(Payload.passkey_endpoint_policy_action),
+         enforced=tostring(Payload.passkey_endpoint_policy_enforced),
+         incoming=tostring(Payload.passkey_incoming_endpoint_result),
+         submit=tostring(Payload.passkey_submit_endpoint_result)
+| summarize Evaluations=count(), First=min(EventInfo_Time), Last=max(EventInfo_Time)
+    by active_broker_package_name, broker_version, action, enforced, incoming, submit, span_status
+| order by Last desc
+```
+
+Inspect recent `WOULD_REJECT` and `BLOCK` evaluations for compatibility issues.
+Host/route classes are bounded categories, not the rejected URL. Confirm a
+rejected endpoint's legitimacy through controlled reproduction before changing
+an allowlist. `AAD_CLOUD` indicates validated cloud metadata, not allowlist
+acceptance; use the endpoint verdicts to determine policy acceptance:
+
+```kql
+let startTime = ago(2h);
+let endTime = now();
+let brokerPackage = "";
+let brokerVersion = "";
+android_spans
+| where EventInfo_Time between (startTime .. endTime)
+| where span_name == "ProcessPasskeyEndpointPolicy"
+| where isempty(brokerPackage) or active_broker_package_name == brokerPackage
+| where isempty(brokerVersion) or broker_version == brokerVersion
+| extend action=tostring(Payload.passkey_endpoint_policy_action)
+| where action in ("WOULD_REJECT", "BLOCK")
+| project EventInfo_Time, active_broker_package_name, broker_version, action,
+          configured=tostring(Payload.passkey_endpoint_policy_configured),
+          enforced=tostring(Payload.passkey_endpoint_policy_enforced),
+          incoming=tostring(Payload.passkey_incoming_endpoint_result),
+          submit=tostring(Payload.passkey_submit_endpoint_result),
+          incoming_host_class=tostring(Payload.passkey_incoming_host_class),
+          submit_host_class=tostring(Payload.passkey_submit_host_class),
+          submit_route_class=tostring(Payload.passkey_submit_route_class),
+          span_status, elapsed_time, trace_id, correlation_id_v2
+| order by EventInfo_Time desc
+| take 100
+```
+
+Use a policy evaluation's `trace_id` to inspect related authentication spans,
+including Fido outcomes when exported. Set `selectedTraceId` below and adjust the
+window for older events. Use timestamps and span/parent IDs to distinguish
+repeated evaluations within one trace. Results are limited to the first 200
+spans in the window and may not include the complete trace:
+
+```kql
+let startTime = ago(2h);
+let endTime = now();
+let selectedTraceId = "";
+android_spans
+| where EventInfo_Time between (startTime .. endTime)
+| where isnotempty(selectedTraceId) and trace_id == selectedTraceId
+| project EventInfo_Time, span_name, span_status, elapsed_time, error_code,
+          passkey_error_code, passkey_dom_exception_name, fido_manager,
+          span_id, parent_span_id, correlation_id_v2
+| order by EventInfo_Time asc
+| take 200
+```
+
+These are observed policy evaluations, not unique sign-ins or an authentication
+success rate. `ALLOW` does not mean authentication succeeded, and `WOULD_REJECT`
+is not an authentication failure. Broker samples policy spans at 100% by default,
+independently of the parent decision, but span/app ECS overrides can change this.
+Independently sampled policy and
+Fido counts must not be used as a completion ratio; missing spans do not prove
+success or that a provider was never invoked.
+
+Compare authentication outcomes and duration within the same emitting app/version
+cohort. Review legitimate mismatches before enabling enforcement; stop expansion
+and review rollback for a confirmed policy-caused legitimate-flow regression.
+Record the monitoring owner, baselines, observation period, stop thresholds,
+and rollout approvals in the linked work item before production rollout.
 
 ## Rollout and rollback
 
-- Targeting/stages and observation periods: Validate in test builds, then release
-  observation ON/enforcement OFF. Observation starts on adoption; choose staged
-  distribution/verified host controls before shipping. Enforcement cohort and
-  observation period require separate release approval.
-- Preconditions and approval: Four-cell legitimate/invalid x enforcement OFF/ON
-  evidence, shadow parity, privacy/export/sampling checks, consumer checks, and
-  owned device/provider/redirect gaps. Human review and activation approval pending.
-- Exact rollback action, expected delay, and responsible operator: In Broker,
-  set `EnforcePasskeyEndpointPolicy=false` to stop blocking subsequent admissions,
-  or `EnablePasskeyEndpointPolicyObservation=false` to skip the entire policy.
-  Effective delay depends on existing ECS fetch/cache propagation and must be
-  verified; operator remains pending. In app processes without a configurable
-  provider, observation rollback needs a verified host mechanism or app/library
-  update. No rollback cancels an already-admitted provider call.
-- Dependencies on older deployed app/library versions: Only adopting builds
-  evaluate the policy. Verify exact packaged revision and effective flags;
-  source merge, observation and effective protection are separate milestones.
+1. Before release, verify supported endpoint scenarios, legitimate/invalid
+   challenges with enforcement ON/OFF, observation ON/OFF parity, consumer builds,
+   and telemetry export/sampling with the SDK and release owners. Confirm that
+   the adopting Broker includes the companion attribute-registration and sampler
+   changes, not only the updated Common dependency.
+2. Release the updated Common dependency through the normal consumer release
+   process with observation ON and enforcement OFF. Confirm the packaged revision
+   and effective flight settings, then review observed mismatches and authentication
+   health before enabling enforcement. The percentages below apply only to
+   flighting, not app-release distribution.
+3. After observation review and separate release approval, enable enforcement in
+   Broker through ECS cohorts: `1%` -> `5%` -> `10%` -> `25%` -> `50%` -> `100%` of the
+   eligible adopting population. Keep observation ON and review policy verdicts
+   and authentication health before each flight expansion. Record cohort eligibility,
+   observation periods, and expansion approval in the linked work item; app-release
+   adoption alone does not enable enforcement. Separate MSAL/OneAuth app processes
+   need their own supported rollout controls.
+4. In Broker, set `EnforcePasskeyEndpointPolicy=false` to stop blocking subsequent
+   admissions, or `EnablePasskeyEndpointPolicyObservation=false` to bypass the
+   entire policy. Verify ECS fetch/cache propagation and assign the rollback
+   operator in the linked work item before rollout. App processes without
+   configurable flight controls need a supported host mechanism or versioned
+   app/library update. Rollback does not cancel already-admitted provider work.
 
 ## Completion and retirement
 
-- Criteria for declaring the change complete: Legitimate-flow validation and
-  effective enforcement in an identified shipped build, with reviewed evidence.
-  Observation alone is not protection.
-- Code-default alignment and first shipped version: Observation ON/enforcement
-  OFF; first shipped and first protected versions pending. Do not silently change
-  the defaults while widening configuration.
-- Configuration/test-pin disposition, preserving older versions and test coverage:
-  Keep both modes tested; retain older-build rollback controls while needed.
-  Broker Common adoption requires a real committed, available revision.
-- Next review or source-flight retirement action and owner: prsaminathan to
-  review after rollout evidence. No retirement date or server deprecation date
-  is assumed; removal requires a separate reviewed change.
+Complete only after the owner confirms supported sign-ins, consumer adoption,
+effective enforcement in an identified shipped build, and reviewed monitoring
+evidence. Observation alone is not endpoint protection.
+
+Record the first shipped/protected versions and release follow-up in the linked
+work item. Keep both modes tested and retain rollback controls while older builds
+need them. The owner will review flight retirement after rollout; default changes
+or flight removal require a separate reviewed change.
 
 ## Evidence and decisions
 
-Selected contract: independent inventories; observation-first defaults; owner
-prsaminathan.
-
-Local JDK 17 validation of this change:
-
-```powershell
-.\gradlew.bat :common:testLocalDebugUnitTest --tests '*PasskeyEndpointPolicyTest' --tests '*PasskeyEndpointDispatchTest' --tests '*AuthFidoChallengeHandlerTest' --tests '*AzureActiveDirectoryWebViewClientTest' :common:lintLocalDebug
-```
-
-After extracting the endpoint evaluators and telemetry helper, the same command
-passed 238 selected tests with zero failures/errors/skips (9 policy, 13 dispatch,
-13 challenge-handler, 203 WebView-client tests). Lint reported 56 warnings and
-zero errors, with none in the policy or dispatch test files. Two additional
-unselected XML suites contain zero tests; they are not included in the 238.
-`git diff --check` passed. This remains focused JVM/lint validation, not a full
-suite or device/provider run.
-
-After adding bounded mismatch logging, rerunning the policy and dispatch
-selectors with `:common:lintLocalDebug` passed 24 tests (11 policy, 13 dispatch),
-with zero failures/errors/skips. Lint remained at 56 warnings and zero errors,
-with none in these files. Logging tests cover shadow/enforced mismatches,
-absence of raw protocol data in the warning, and no policy logs for allowed URLs.
-
-After removing policy-version telemetry, combined sibling-source validation
-passed the same 24 Common tests and 35 Broker flight/sampling/export tests with
-zero failures/errors/skips. Common/Broker lint reported 56/86 warnings and zero
-errors, with none in the changed policy/metadata/export-test files. Eight policy
-attributes remain; monitoring uses existing build/app context rather than a
-separate policy-version field. No Common pin or rollout configuration changed.
-
-Broker's same 35 tests also passed against its unchanged pinned Common:
-
-```powershell
-.\gradlew.bat :AADAuthenticator:testLocalDebugUnitTest --tests '*EcsFlightsProviderDeterministicTest' --tests '*AndroidBrokerTelemetrySamplerV2Test' --tests '*AriaSpanDataAdapterTest'
-```
-
-Run this command from the Broker checkout. Coverage includes absent/malformed ECS
-fallback, overrides/rollback reads, independent sampling and ECS/app overrides,
-and all eight policy attributes through the real default-filter span adapter.
-Passing against the pinned Common verifies Broker preparation, not policy adoption
-or receiving production telemetry.
-
-After removing the duplicate BrokerFlight entries, the same Broker command passed
-35 selected tests (12 flight-provider, 10 sampler, 13 exporter), with zero
-failures/errors/skips. At that stage, PassKey-specific flight tests exercised
-Common-style defaults and ECS overrides without Broker policy-flight definitions.
-Those two tests and their test-only constants were subsequently removed because
-the flight provider has no production changes; its existing tests remain unchanged.
-Sampler and exporter tests remain part of the Broker change. The pinned Common
-remains unchanged; lint and device/provider scenarios were not rerun for this removal.
-
-Caller-aware span-creation validation, from the Common checkout:
-
-```powershell
-.\gradlew.bat :common:assembleLocalDebug :common:testLocalDebugUnitTest --tests '*PasskeyEndpointPolicyTest' --tests '*PasskeyEndpointDispatchTest' --tests '*AuthFidoChallengeHandlerTest' --tests '*AzureActiveDirectoryWebViewClientTest' :common:lintLocalDebug :common:spotbugsLocalDebug
-```
-
-Result: 241 selected tests passed (11 policy, 14 dispatch, 13 challenge-handler,
-203 WebView-client), with zero failures/errors/skips. A test-only OpenTelemetry
-SDK dependency exercises the actual WebView dispatch and default span factory
-with opposing app-specific/span-wide rates of 0%/100% and 100%/0%, while checking
-parent, tenant, request correlation, rejection status, and policy action.
-Restoring the original span-creation call made this regression fail because
-the sampler saw a null caller; restoring the fix passed. Lint reported 56
-warnings and zero errors, with none on the newly changed lines. SpotBugs completed
-with zero bugs and zero analysis errors, but reported 120 missing Android classes,
-limiting analysis completeness. No device/provider or receiving-production
-telemetry validation was performed for this sampling fix.
-
-Initial implementation result: 237 selected tests passed, zero failures/skips. Lint completed with 56
-warnings and no errors; none points to the new policy or tests. The initial test
-run found a Mockito verification-order error in a new test, corrected before
-this successful run. This is not a full-suite or device/provider validation.
-After removing a test-only policy getter, local source-substitution validation
-also passed the 21 new Common policy/dispatch tests alongside 35 Broker
-flight/sampling/export tests. Broker lint completed with 86 warnings and no
-errors. MSAL's Kotlin and Java consumer compilation passed against the same
-staged Common sources. Consumer pins were not changed; these checks do not prove
-packaged adoption. OneAuth/provider/device/redirect validation, receiving
-telemetry, runtime/release approval and human review remain pending. Keep
-restricted case evidence outside this public repository; this document is not
-a security incident report.
+- [AB#3851638](https://dev.azure.com/IdentityDivision/Engineering/_workitems/edit/3851638)
+  is the reference for case-specific evidence, rollout approval, and follow-up
+  decisions. Keep restricted investigation details outside this public repository.
+- Common's policy/dispatch tests and Broker's sampler/exporter tests provide
+  automated contract coverage. Record validation results and remaining gaps with
+  the change review; automated tests and local device checks are not production
+  sign-off.
