@@ -64,104 +64,63 @@ challenge data.
 
 ## Production monitoring
 
-The `ProcessPasskeyEndpointPolicy` span records bounded endpoint verdicts:
-`ALLOW` when both endpoints pass, `WOULD_REJECT` for an observation-mode mismatch,
-and `BLOCK` when enforcement rejects the challenge before provider selection.
-Policy attributes contain no raw URL, hostname, query string, or challenge data.
-They are read from the `Payload` column on the span row.
+Monitor the [Passkey Endpoint Policy dashboard page](https://dataexplorer.azure.com/dashboards/3f6536b7-62e6-407d-8071-31575adb78bb?p-_startTime=14days&p-_endTime=now&p-_broker_versions=all&p-_active_broker_host=all&p-_bin=v-1d#a212c5b1-7f0e-49eb-9204-01cdc19ab47b),
+backed by `android_spans` in the production `ad-accounts-android-otel` database
+on `https://idsharedeus2.kusto.windows.net/`.
 
-Run these read-only queries in `ad-accounts-android-otel` on
-`https://idsharedeus2.kusto.windows.net/`. Set `brokerPackage` and `brokerVersion`
-to the emitting app and release being monitored; empty values include all
-packages or versions. Other Common consumers need their own telemetry validation.
+Use the existing time, Broker version, host, and caller filters to select the
+release being monitored. For active rollout monitoring, select **Last 24 hours**
+with **1-hour bins**; use a longer window for baseline comparison.
 
-First confirm that an updated consumer has emitted a known policy evaluation.
-Then count observed verdicts within the same app/version cohort. No rows or blank
-verdicts do not establish that validation passed or that authentication is healthy.
+| Visualization | Monitoring purpose |
+|---|---|
+| Telemetry readiness | Confirm recent policy events, usable decision metadata, and caller/trace coverage before interpreting other tiles. |
+| Observed enforcement share | Track enforcement-enabled evaluations within the selected cohort; verify the configured flight percentage separately in ECS. |
+| Shadow mismatch / block rates | Track `WOULD_REJECT` among observation evaluations and `BLOCK` among enforcement evaluations, using separate denominators. |
+| Rejection reasons | Identify incoming-endpoint and submit-endpoint checks responsible for mismatches. |
+| Caller / version impact | Identify affected calling apps and Broker versions, considering both mismatch counts and rates. |
+| Fido error-rate context | Compare Fido operation errors across the selected release cohorts as supporting authentication-health context. |
+| Recent mismatches / investigation | Inspect individual mismatches and invalid metadata, using trace/correlation IDs for follow-up. The table shows only the latest 200 matching events. |
 
-```kql
-let startTime = ago(2h);
-let endTime = now();
-let brokerPackage = "";
-let brokerVersion = "";
-android_spans
-| where EventInfo_Time between (startTime .. endTime)
-| where span_name == "ProcessPasskeyEndpointPolicy"
-| where isempty(brokerPackage) or active_broker_package_name == brokerPackage
-| where isempty(brokerVersion) or broker_version == brokerVersion
-| extend action=tostring(Payload.passkey_endpoint_policy_action),
-         enforced=tostring(Payload.passkey_endpoint_policy_enforced),
-         incoming=tostring(Payload.passkey_incoming_endpoint_result),
-         submit=tostring(Payload.passkey_submit_endpoint_result)
-| summarize Evaluations=count(), First=min(EventInfo_Time), Last=max(EventInfo_Time)
-    by active_broker_package_name, broker_version, action, enforced, incoming, submit, span_status
-| order by Last desc
-```
+### Observation and enforcement review
 
-Inspect recent `WOULD_REJECT` and `BLOCK` evaluations for compatibility issues.
-Host/route classes are bounded categories, not the rejected URL. Confirm a
-rejected endpoint's legitimacy through controlled reproduction before changing
-an allowlist. `AAD_CLOUD` indicates validated cloud metadata, not allowlist
-acceptance; use the endpoint verdicts to determine policy acceptance:
+With observation ON and enforcement OFF, review `WOULD_REJECT` reasons and
+affected callers before enabling enforcement. Investigate suspected legitimate
+endpoint mismatches and resolve compatibility concerns before proceeding.
 
-```kql
-let startTime = ago(2h);
-let endTime = now();
-let brokerPackage = "";
-let brokerVersion = "";
-android_spans
-| where EventInfo_Time between (startTime .. endTime)
-| where span_name == "ProcessPasskeyEndpointPolicy"
-| where isempty(brokerPackage) or active_broker_package_name == brokerPackage
-| where isempty(brokerVersion) or broker_version == brokerVersion
-| extend action=tostring(Payload.passkey_endpoint_policy_action)
-| where action in ("WOULD_REJECT", "BLOCK")
-| project EventInfo_Time, active_broker_package_name, broker_version, action,
-          configured=tostring(Payload.passkey_endpoint_policy_configured),
-          enforced=tostring(Payload.passkey_endpoint_policy_enforced),
-          incoming=tostring(Payload.passkey_incoming_endpoint_result),
-          submit=tostring(Payload.passkey_submit_endpoint_result),
-          incoming_host_class=tostring(Payload.passkey_incoming_host_class),
-          submit_host_class=tostring(Payload.passkey_submit_host_class),
-          submit_route_class=tostring(Payload.passkey_submit_route_class),
-          span_status, elapsed_time, trace_id, correlation_id_v2
-| order by EventInfo_Time desc
-| take 100
-```
+During enforcement flighting, review observed exposure, block rates, rejection
+reasons, caller/version impact, and authentication-health context before each
+expansion. Keep observation ON.
 
-Use a policy evaluation's `trace_id` to inspect related authentication spans,
-including Fido outcomes when exported. Set `selectedTraceId` below and adjust the
-window for older events. Use timestamps and span/parent IDs to distinguish
-repeated evaluations within one trace. Results are limited to the first 200
-spans in the window and may not include the complete trace:
+Record the monitoring owner, baseline, review period, stop thresholds, and
+expansion approval in [AB#3851638](https://dev.azure.com/IdentityDivision/Engineering/_workitems/edit/3851638).
 
-```kql
-let startTime = ago(2h);
-let endTime = now();
-let selectedTraceId = "";
-android_spans
-| where EventInfo_Time between (startTime .. endTime)
-| where isnotempty(selectedTraceId) and trace_id == selectedTraceId
-| project EventInfo_Time, span_name, span_status, elapsed_time, error_code,
-          passkey_error_code, passkey_dom_exception_name, fido_manager,
-          span_id, parent_span_id, correlation_id_v2
-| order by EventInfo_Time asc
-| take 200
-```
+### Pause and rollback criteria
 
-These are observed policy evaluations, not unique sign-ins or an authentication
-success rate. `ALLOW` does not mean authentication succeeded, and `WOULD_REJECT`
-is not an authentication failure. Broker samples policy spans at 100% by default,
-independently of the parent decision, but span/app ECS overrides can change this.
-Independently sampled policy and
-Fido counts must not be used as a completion ratio; missing spans do not prove
-success or that a provider was never invoked.
+- **Hold expansion** if telemetry is missing, stale, or has unexplained invalid
+  decision metadata.
+- **Pause and investigate** unexplained increases in mismatches, blocks, or
+  authentication errors, especially when concentrated in a caller/version cohort.
+- **Disable enforcement** for confirmed policy-caused blocking of legitimate
+  sign-ins, following the rollback procedure below. A high block count alone does
+  not establish a regression; rejected endpoints may be genuinely invalid.
 
-Compare authentication outcomes and duration within the same emitting app/version
-cohort. Review legitimate mismatches before enabling enforcement; stop expansion
-and review rollback for a confirmed policy-caused legitimate-flow regression.
-Record the monitoring owner, baselines, observation period, stop thresholds,
-and rollout approvals in the linked work item before production rollout.
+### Interpretation limits
+
+`ALLOW` means endpoint acceptance, not authentication success. `WOULD_REJECT`
+records a shadow mismatch without policy blocking. `BLOCK` records an enforced
+rejection before provider selection.
+
+Observed enforcement share is request-weighted, not the configured ECS percentage
+or device coverage. Policy-blocked challenges do not reach Fido, so a stable Fido
+error rate does not rule out legitimate-flow blocking. Policy and Fido spans can
+be sampled differently; their counts must not be divided to calculate sign-in
+completion.
+
+Observation OFF emits no policy evaluations. No data does not establish healthy
+authentication or successful rollback. This Broker dashboard also does not
+establish coverage for separate MSAL/OneAuth app processes; those consumers
+require their own telemetry validation.
 
 ## Rollout and rollback
 
