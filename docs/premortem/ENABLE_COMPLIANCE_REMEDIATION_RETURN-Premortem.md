@@ -182,12 +182,12 @@ Review the four tiles:
 
 **Interpretation:** Counts represent exported `ComplianceRemediation`
 observations, not all authentication requests. Sampling, unfinished spans and
-export loss limit coverage. Events retain their latest snapshots, not a complete
-attempt history. `RedirectType` identifies the latest recognized navigation:
+export loss limit coverage. Each span records routing for its first admitted navigation,
+not every navigation during authorization. `RedirectType` identifies that first navigation:
 `browser_compliance`, `msauth_compliance`, or `unknown` when the field is absent.
-The span's flight cohort remains fixed at the first recognized navigation's
-effective enablement; each routing event records effective enablement for its
-own format. `native_handling` and `legacy_handling` retain their existing meanings.
+The flight cohort and routing event retain that navigation's effective enablement.
+Navigation while the attempt is pending does not update those values; a later attempt
+creates a new span. `native_handling` and `legacy_handling` retain their existing meanings.
 Missing flight values are not flight-OFF; routing-event presence is not definitive
 build identification.
 **Android return and recheck dispatch do not establish authentication success.**
