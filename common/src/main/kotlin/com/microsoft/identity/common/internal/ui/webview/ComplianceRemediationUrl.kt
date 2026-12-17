@@ -58,8 +58,9 @@ internal object ComplianceRemediationUrl {
         supportedHosts.any { it.equals(host, ignoreCase = true) } &&
             uri.getQueryParameter("portalAction") == "Compliance"
     } catch (exception: RuntimeException) {
+        val methodTag = "$TAG:isSupported"
         Logger.warn(
-            TAG,
+            methodTag,
             "Compliance remediation query parsing failed; using existing website handling. " +
                 "Exception: ${exception.javaClass.simpleName}",
         )
@@ -105,7 +106,8 @@ internal object ComplianceRemediationUrl {
             builder.build().toString()
         }
     } catch (exception: RuntimeException) {
-        Logger.warn(TAG, "Cannot parse compliance website destination: ${exception.javaClass.simpleName}")
+        val methodTag = "$TAG:getWebsiteUrl"
+        Logger.warn(methodTag, "Cannot parse compliance website destination: ${exception.javaClass.simpleName}")
         null
     }
 

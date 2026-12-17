@@ -142,10 +142,11 @@ internal class ComplianceRemediationTelemetry(
     }
 
     private inline fun recordSafely(action: () -> Unit) {
+        val methodTag = "$TAG:recordSafely"
         try {
             action()
         } catch (exception: RuntimeException) {
-            Logger.warn(TAG, "Cannot record compliance remediation telemetry: ${exception.javaClass.simpleName}")
+            Logger.warn(methodTag, "Cannot record compliance remediation telemetry: ${exception.javaClass.simpleName}")
         }
     }
 

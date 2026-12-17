@@ -44,25 +44,26 @@ internal object DeviceManagementAppResolver {
 
     /** Detects ownership without checking app installation, signing identity or launch support. */
     fun resolveOwner(context: Context): Owner {
+        val methodTag = "$TAG:resolveOwner"
         val devicePolicyManager = context.getSystemService(Context.DEVICE_POLICY_SERVICE)
             as? DevicePolicyManager
         if (devicePolicyManager == null) {
-            Logger.warn(TAG, "DevicePolicyManager is unavailable. No management owner can be detected.")
+            Logger.warn(methodTag, "DevicePolicyManager is unavailable. No management owner can be detected.")
             return Owner.DEVICE_POLICY_MANAGER_UNAVAILABLE
         }
         if (devicePolicyManager.isProfileOwnerApp(COMPANY_PORTAL_APP_PACKAGE_NAME)) {
-            Logger.info(TAG, "Company Portal is the profile owner in the current Android user.")
+            Logger.info(methodTag, "Company Portal is the profile owner in the current Android user.")
             return Owner.COMPANY_PORTAL_PROFILE
         }
         if (devicePolicyManager.isProfileOwnerApp(GOOGLE_DPC_PACKAGE_NAME)) {
-            Logger.info(TAG, "Google DPC is the profile owner in the current Android user.")
+            Logger.info(methodTag, "Google DPC is the profile owner in the current Android user.")
             return Owner.GOOGLE_DPC_PROFILE
         }
         if (devicePolicyManager.isDeviceOwnerApp(GOOGLE_DPC_PACKAGE_NAME)) {
-            Logger.info(TAG, "Google DPC is the device owner.")
+            Logger.info(methodTag, "Google DPC is the device owner.")
             return Owner.GOOGLE_DPC_DEVICE
         }
-        Logger.info(TAG, "No supported profile owner or device owner was detected.")
+        Logger.info(methodTag, "No supported profile owner or device owner was detected.")
         return Owner.NONE
     }
 

@@ -258,14 +258,17 @@ public class WebViewAuthorizationFragment extends AuthorizationFragment {
             // Register return handling for flight-enabled Broker requests and forward results to the active remediation handler.
             mComplianceRemediationLauncher = registerForActivityResult(
                     new ActivityResultContracts.StartActivityForResult(),
-                    result -> {
-                        Logger.info(TAG + ":onComplianceRemediationResult",
-                                "Received management-app activity result. Result code: " + result.getResultCode());
-                        final ComplianceRemediationHandler handler = mComplianceRemediationHandler;
-                        if (handler != null) {
-                            handler.onRemediationActivityResult(result.getResultCode());
-                        }
-                    });
+                    result -> onComplianceRemediationResult(result.getResultCode()));
+        }
+    }
+
+    private void onComplianceRemediationResult(final int resultCode) {
+        final String methodTag = TAG + ":onComplianceRemediationResult";
+        Logger.info(methodTag,
+                "Received management-app activity result. Result code: " + resultCode);
+        final ComplianceRemediationHandler handler = mComplianceRemediationHandler;
+        if (handler != null) {
+            handler.onRemediationActivityResult(resultCode);
         }
     }
 
@@ -387,11 +390,12 @@ public class WebViewAuthorizationFragment extends AuthorizationFragment {
      */
     @Nullable
     private WebView getActiveComplianceRemediationWebView() {
+        final String methodTag = TAG + ":getActiveComplianceRemediationWebView";
         final FragmentActivity activity = getActivity();
         if (mAuthResultSent || !isAdded() || activity == null || activity.isFinishing()
                 || activity.isDestroyed() || getView() == null || mWebView == null
                 || mAADWebViewClient == null) {
-            Logger.info(TAG + ":getActiveComplianceRemediationWebView",
+            Logger.info(methodTag,
                     "Authorization is complete or its UI is unavailable; no remediation WebView.");
             return null;
         }
@@ -406,10 +410,11 @@ public class WebViewAuthorizationFragment extends AuthorizationFragment {
      * @param webView the request-owned WebView validated by the handler on the main thread.
      */
     private void recheckComplianceAuthorization(@NonNull final WebView webView) {
+        final String methodTag = TAG + ":recheckComplianceAuthorization";
         mAADWebViewClient.setRequestHeaders(mRequestHeaders);
         mAADWebViewClient.setRequestUrl(mAuthorizationRequestUrl);
         mProgressBar.setVisibility(View.VISIBLE);
-        Logger.info(TAG + ":recheckComplianceAuthorization",
+        Logger.info(methodTag,
                 "Reloading the original authorization request after remediation.");
         webView.loadUrl(mAuthorizationRequestUrl, mRequestHeaders);
     }
@@ -1050,6 +1055,7 @@ public class WebViewAuthorizationFragment extends AuthorizationFragment {
      * @param reason the termination reason; the handler retains the first reason it receives.
      */
     private void clearComplianceRemediation(@NonNull final String reason) {
+        final String methodTag = TAG + ":clearComplianceRemediation";
         final ComplianceRemediationHandler handler = mComplianceRemediationHandler;
         final ActivityResultLauncher<Intent> launcher = mComplianceRemediationLauncher;
         final ComplianceRemediationTelemetry telemetry = mComplianceRemediationTelemetry;
@@ -1065,12 +1071,12 @@ public class WebViewAuthorizationFragment extends AuthorizationFragment {
         // Serialize invalidation with dispatch, but keep Activity Result and WebView cleanup on main.
         if (Looper.myLooper() != Looper.getMainLooper()) {
             if (!new Handler(Looper.getMainLooper()).post(() -> clearComplianceRemediation(reason))) {
-                Logger.error(TAG, "Cannot dispatch compliance remediation cleanup to the main thread.", null);
+                Logger.error(methodTag, "Cannot dispatch compliance remediation cleanup to the main thread.", null);
             }
             return;
         }
         if (handler != null || launcher != null) {
-            Logger.info(TAG + ":clearComplianceRemediation",
+            Logger.info(methodTag,
                     "Clearing compliance remediation. Reason: " + reason);
         }
         if (handler != null) {
@@ -1207,10 +1213,15 @@ public class WebViewAuthorizationFragment extends AuthorizationFragment {
         return mSwitchBrowserProtocolCoordinator;
     }
 
+    @Override
+    void sendResult(@NonNull final RawAuthorizationResult result) {
+        clearComplianceRemediation(result.getResultCode().name());
+        super.sendResult(result);
+    }
+
     @NonNull
     @Override
     protected PropertyBag propertyBagFromAuthorizationResult(@NonNull final RawAuthorizationResult result) {
-        clearComplianceRemediation(result.getResultCode().name());
         final PropertyBag propertyBag = super.propertyBagFromAuthorizationResult(result);
         if (mSwitchBrowserProtocolCoordinator != null
                 && mSwitchBrowserProtocolCoordinator.getWasSwitchBrowserFlowInitiated()) {

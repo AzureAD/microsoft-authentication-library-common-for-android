@@ -82,22 +82,23 @@ internal class ComplianceRemediationHandler(
     fun tryLaunch(): Boolean = telemetry.observe { tryLaunchInternal() }
 
     private fun tryLaunchInternal(): Boolean {
+        val methodTag = "$TAG:tryLaunchInternal"
         if (isInvalidated) {
-            Logger.info(TAG, "Skipping remediation handoff: authorization ownership was invalidated.")
+            Logger.info(methodTag, "Skipping remediation handoff: authorization ownership was invalidated.")
             return false
         }
         telemetry.start(true)
         val webView = activeWebView.get()
         if (webView == null) {
-            Logger.info(TAG, "Skipping remediation handoff: no active authorization WebView.")
+            Logger.info(methodTag, "Skipping remediation handoff: no active authorization WebView.")
             return false
         }
         if (isInvalidated) {
-            Logger.info(TAG, "Skipping remediation handoff: authorization was invalidated during admission.")
+            Logger.info(methodTag, "Skipping remediation handoff: authorization was invalidated during admission.")
             return false
         }
         if (isAwaitingRemediationResult) {
-            Logger.info(TAG, "Consuming repeated compliance navigation: a management-app handoff is already pending.")
+            Logger.info(methodTag, "Consuming repeated compliance navigation: a management-app handoff is already pending.")
             return true
         }
         return launchRemediation(webView)
@@ -125,10 +126,11 @@ internal class ComplianceRemediationHandler(
      * Holds the dispatch lock so background invalidation cannot overtake the action.
      */
     private inline fun withActiveAuthorization(action: () -> Unit) {
+        val methodTag = "$TAG:withActiveAuthorization"
         synchronized(dispatchLock) {
             val webView = if (isInvalidated) null else activeWebView.get()
             if (webView == null || isInvalidated) {
-                Logger.info(TAG, "Consuming compliance navigation: authorization is closed or its UI is unavailable.")
+                Logger.info(methodTag, "Consuming compliance navigation: authorization is closed or its UI is unavailable.")
                 return
             }
             action()
@@ -137,14 +139,15 @@ internal class ComplianceRemediationHandler(
 
     /** Resolves and dispatches the management-app handoff; expected platform failures use fallback. */
     private fun launchRemediation(webView: WebView): Boolean {
+        val methodTag = "$TAG:launchRemediation"
         return try {
             val intent = resolveEligibleRemediationIntent()
             if (isInvalidated) {
-                Logger.info(TAG, "Skipping remediation dispatch: authorization was invalidated during target resolution.")
+                Logger.info(methodTag, "Skipping remediation dispatch: authorization was invalidated during target resolution.")
                 return false
             }
             if (intent == null) {
-                Logger.info(TAG, "No eligible management-app target; website handling requires active authorization.")
+                Logger.info(methodTag, "No eligible management-app target; website handling requires active authorization.")
                 return false
             }
             withActiveAuthorization {
@@ -152,7 +155,7 @@ internal class ComplianceRemediationHandler(
                 if (isInvalidated) return true
                 isAwaitingRemediationResult = true
                 dispatchedAt = null
-                Logger.info(TAG, "Dispatching management-app compliance remediation.")
+                Logger.info(methodTag, "Dispatching management-app compliance remediation.")
                 launcher.launch(intent)
                 // A synchronous callback can consume the return before launch() finishes.
                 if (isAwaitingRemediationResult) {
@@ -171,11 +174,11 @@ internal class ComplianceRemediationHandler(
             }
             if (exception !is ActivityNotFoundException && exception !is SecurityException) {
                 recordEvent(LAUNCH_EVENT, OUTCOME_FAILED, reason)
-                Logger.error(TAG, "Unexpected failure launching compliance remediation: ${exception.javaClass.simpleName}", null)
+                Logger.error(methodTag, "Unexpected failure launching compliance remediation: ${exception.javaClass.simpleName}", null)
                 throw exception
             }
             recordDecision(ROUTE_WEBSITE, reason)
-            Logger.error(TAG, "Cannot launch compliance remediation; website handling requires active authorization: $reason", null)
+            Logger.error(methodTag, "Cannot launch compliance remediation; website handling requires active authorization: $reason", null)
             false
         }
     }
@@ -191,13 +194,14 @@ internal class ComplianceRemediationHandler(
     }
 
     private fun handleRemediationActivityResult(resultCode: Int) {
+        val methodTag = "$TAG:handleRemediationActivityResult"
         if (isInvalidated) {
-            Logger.info(TAG, "Ignoring remediation return: authorization ownership was invalidated.")
+            Logger.info(methodTag, "Ignoring remediation return: authorization ownership was invalidated.")
             recordReturn(resultCode, OUTCOME_IGNORED_INACTIVE, REASON_CLOSED_REQUEST)
             return
         }
         if (!isAwaitingRemediationResult) {
-            Logger.info(TAG, "Ignoring remediation return: no management-app handoff is pending.")
+            Logger.info(methodTag, "Ignoring remediation return: no management-app handoff is pending.")
             recordReturn(resultCode, OUTCOME_IGNORED_DUPLICATE)
             return
         }
@@ -206,11 +210,11 @@ internal class ComplianceRemediationHandler(
         val webView = activeWebView.get()
         if (webView == null || isInvalidated) {
             val reason = if (isInvalidated) REASON_CLOSED_REQUEST else REASON_INACTIVE_REQUEST
-            Logger.info(TAG, "Ignoring remediation return: $reason.")
+            Logger.info(methodTag, "Ignoring remediation return: $reason.")
             recordReturn(resultCode, OUTCOME_IGNORED_INACTIVE, reason)
             return
         }
-        Logger.info(TAG, "Accepted remediation return (resultCode=$resultCode); rechecking original authorization.")
+        Logger.info(methodTag, "Accepted remediation return (resultCode=$resultCode); rechecking original authorization.")
         recordReturn(resultCode, OUTCOME_ACCEPTED, handoffDurationMs = dispatchedAt?.let { returnedAt - it })
         withActiveAuthorization {
             recheckOriginalAuthorization(webView)
@@ -219,12 +223,13 @@ internal class ComplianceRemediationHandler(
 
     /** Replays directly on main; dispatch does not imply navigation or token completion. */
     private fun recheckOriginalAuthorization(webView: WebView) {
+        val methodTag = "$TAG:recheckOriginalAuthorization"
         try {
             recheckAuthorization.accept(webView)
             recordEvent(RECHECK_EVENT, OUTCOME_DISPATCHED)
         } catch (exception: RuntimeException) {
             recordEvent(RECHECK_EVENT, OUTCOME_FAILED, REASON_NAVIGATION_FAILURE)
-            Logger.error(TAG, "Failed to recheck authorization after compliance remediation: ${exception.javaClass.simpleName}", null)
+            Logger.error(methodTag, "Failed to recheck authorization after compliance remediation: ${exception.javaClass.simpleName}", null)
             reportRecheckError.accept(exception)
         }
     }
@@ -257,13 +262,14 @@ internal class ComplianceRemediationHandler(
 
     /** Returns a package-targeted Intent only after owner, availability, signer and resolution checks. */
     private fun resolveEligibleRemediationIntent(): Intent? {
+        val methodTag = "$TAG:resolveEligibleRemediationIntent"
         val packageName = DeviceManagementAppResolver.resolveOwner(activity).appPackageName
         if (packageName == null) {
             recordDecision(ROUTE_WEBSITE, REASON_UNSUPPORTED_OWNER)
             return null
         }
         if (!PackageHelper(activity.packageManager).isPackageInstalledAndEnabled(packageName)) {
-            Logger.warn(TAG, "The management app is unavailable or disabled.")
+            Logger.warn(methodTag, "The management app is unavailable or disabled.")
             recordDecision(ROUTE_WEBSITE, REASON_APP_UNAVAILABLE)
             return null
         }
@@ -271,7 +277,7 @@ internal class ComplianceRemediationHandler(
                 packageName, setOf(SHARED_INTUNE_RELEASE_SIGNATURE_SHA512),
             )
         ) {
-            Logger.warn(TAG, "The management app does not have an approved release signing identity.")
+            Logger.warn(methodTag, "The management app does not have an approved release signing identity.")
             recordDecision(ROUTE_WEBSITE, REASON_UNTRUSTED_SIGNER)
             return null
         }
@@ -280,7 +286,7 @@ internal class ComplianceRemediationHandler(
             .setPackage(packageName)
         val target = intent.resolveActivity(activity.packageManager)
         if (target == null || target.packageName != packageName) {
-            Logger.warn(TAG, "The management app cannot handle the remediation Intent.")
+            Logger.warn(methodTag, "The management app cannot handle the remediation Intent.")
             recordDecision(ROUTE_WEBSITE, REASON_INTENT_UNRESOLVED)
             return null
         }

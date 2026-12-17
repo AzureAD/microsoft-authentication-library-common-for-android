@@ -30,6 +30,7 @@ import androidx.activity.result.ActivityResultLauncher
 import com.microsoft.identity.common.internal.ui.webview.AzureActiveDirectoryWebViewClient
 import com.microsoft.identity.common.internal.ui.webview.ComplianceRemediationHandler
 import com.microsoft.identity.common.internal.ui.webview.ComplianceRemediationTelemetry
+import com.microsoft.identity.common.java.AuthenticationConstants.LocalBroadcasterAliases.RETURN_AUTHORIZATION_REQUEST_RESULT
 import com.microsoft.identity.common.java.opentelemetry.DefaultOTelSpanFactory
 import com.microsoft.identity.common.java.opentelemetry.IOTelSpanFactory
 import com.microsoft.identity.common.java.opentelemetry.OTelUtility
@@ -40,6 +41,7 @@ import io.opentelemetry.api.trace.Span
 import org.junit.Assert.*
 import org.junit.Test
 import org.junit.runner.RunWith
+import org.mockito.Mockito.timeout
 import org.mockito.kotlin.*
 import org.robolectric.RobolectricTestRunner
 import org.robolectric.Shadows.shadowOf
@@ -74,12 +76,46 @@ class WebViewAuthorizationFragmentRemediationTest {
     fun terminalResultInvalidatesAndDetachesHandoffExactlyOnce() {
         attachHandoff()
         val result = RawAuthorizationResult.fromResultCode(RawAuthorizationResult.ResultCode.CANCELLED)
-        fragment.propertyBagFromAuthorizationResult(result)
-        fragment.propertyBagFromAuthorizationResult(result)
+        fragment.sendResult(result)
+        fragment.sendResult(result)
         verify(handler, times(1)).invalidate("CANCELLED")
         verify(handler).finishTelemetry()
         verify(launcher, times(1)).unregister()
         verify(client, times(1)).setComplianceRemediationHandler(null)
+    }
+
+    @Test
+    fun propertyBagConstructionDoesNotReleaseRemediationResources() {
+        attachHandoff()
+        val telemetry = mock<ComplianceRemediationTelemetry>()
+        setField("mComplianceRemediationTelemetry", telemetry)
+        val result = RawAuthorizationResult.fromResultCode(RawAuthorizationResult.ResultCode.CANCELLED)
+
+        assertNotNull(fragment.propertyBagFromAuthorizationResult(result))
+
+        verifyNoInteractions(handler, launcher, client, telemetry)
+    }
+
+    @Test
+    fun terminalResultReleasesRemediationResourcesBeforeBroadcastDelivery() {
+        attachHandoff()
+        val receiver = mock<LocalBroadcaster.IReceiverCallback>()
+        LocalBroadcaster.resetBroadcast()
+        LocalBroadcaster.INSTANCE.registerCallback(RETURN_AUTHORIZATION_REQUEST_RESULT, receiver)
+        try {
+            fragment.sendResult(RawAuthorizationResult.ResultCode.CANCELLED)
+
+            verify(receiver, timeout(5000)).onReceive(any())
+            inOrder(handler, launcher, client, receiver) {
+                verify(handler).invalidate("CANCELLED")
+                verify(handler).finishTelemetry()
+                verify(client).setComplianceRemediationHandler(null)
+                verify(launcher).unregister()
+                verify(receiver).onReceive(any())
+            }
+        } finally {
+            LocalBroadcaster.INSTANCE.unregisterCallback(RETURN_AUTHORIZATION_REQUEST_RESULT)
+        }
     }
 
     @Test
@@ -94,7 +130,7 @@ class WebViewAuthorizationFragmentRemediationTest {
             telemetry.recordNavigation(false, false, "browser_compliance")
             verify(span, never()).end()
 
-            fragment.propertyBagFromAuthorizationResult(
+            fragment.sendResult(
                 RawAuthorizationResult.fromResultCode(RawAuthorizationResult.ResultCode.CANCELLED))
             fragment.onDestroyView()
             telemetry.recordNavigation(true, true, "msauth_compliance")
@@ -114,7 +150,7 @@ class WebViewAuthorizationFragmentRemediationTest {
         val executor = Executors.newSingleThreadExecutor()
         try {
             executor.submit {
-                fragment.propertyBagFromAuthorizationResult(
+                fragment.sendResult(
                     RawAuthorizationResult.fromResultCode(RawAuthorizationResult.ResultCode.SDK_CANCELLED))
             }.get(5, TimeUnit.SECONDS)
 
@@ -159,7 +195,7 @@ class WebViewAuthorizationFragmentRemediationTest {
         val executor = Executors.newSingleThreadExecutor()
         try {
             executor.submit {
-                fragment.propertyBagFromAuthorizationResult(
+                fragment.sendResult(
                     RawAuthorizationResult.fromResultCode(RawAuthorizationResult.ResultCode.SDK_CANCELLED))
             }.get(5, TimeUnit.SECONDS)
             shadowOf(Looper.getMainLooper()).idle()

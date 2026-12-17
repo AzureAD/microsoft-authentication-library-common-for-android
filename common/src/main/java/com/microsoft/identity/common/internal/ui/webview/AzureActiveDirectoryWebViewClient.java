@@ -1468,6 +1468,7 @@ public class AzureActiveDirectoryWebViewClient extends OAuth2WebViewClient {
     private void recordComplianceRemediationFlight(
             final boolean enabled,
             @NonNull final String redirectType) {
+        final String methodTag = TAG + ":recordComplianceRemediationFlight";
         try {
             if (mComplianceRemediationTelemetry == null
                     || !ProcessUtil.isRunningOnAuthService(getActivity())) {
@@ -1476,7 +1477,7 @@ public class AzureActiveDirectoryWebViewClient extends OAuth2WebViewClient {
             mComplianceRemediationTelemetry.recordNavigation(
                     enabled, mComplianceRemediationHandler != null, redirectType);
         } catch (final RuntimeException exception) {
-            Logger.warn(TAG + ":recordComplianceRemediationFlight",
+            Logger.warn(methodTag,
                     "Cannot record compliance remediation flight status: " + exception.getClass().getSimpleName());
         }
     }
@@ -1487,6 +1488,7 @@ public class AzureActiveDirectoryWebViewClient extends OAuth2WebViewClient {
      * Never lets a declined handoff fall through to generic broker-install handling.
      */
     private void processComplianceRemediationRequest(@NonNull final WebView view, @NonNull final String url) {
+        final String methodTag = TAG + ":processComplianceRemediationRequest";
         final ComplianceRemediationHandler handler = mComplianceRemediationHandler;
         if (handler != null && handler.tryLaunch()) {
             return;
@@ -1495,7 +1497,7 @@ public class AzureActiveDirectoryWebViewClient extends OAuth2WebViewClient {
         final Runnable websiteFallback = () -> {
             final String websiteUrl = ComplianceRemediationUrl.getWebsiteUrl(url);
             if (websiteUrl == null) {
-                Logger.warn(TAG, "Compliance redirect has no valid website destination.");
+                Logger.warn(methodTag, "Compliance redirect has no valid website destination.");
                 if (handler != null) {
                     handler.recordInvalidWebsiteDestination();
                 }
