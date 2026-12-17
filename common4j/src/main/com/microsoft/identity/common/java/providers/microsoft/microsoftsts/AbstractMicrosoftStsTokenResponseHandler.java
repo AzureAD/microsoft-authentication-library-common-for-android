@@ -140,9 +140,7 @@ public abstract class AbstractMicrosoftStsTokenResponseHandler implements IToken
             final String ccsRequestId = response.getHeaderValue(XMS_CCS_REQUEST_ID, 0);
             if (null != ccsRequestId) {
                 SpanExtension.current().setAttribute(AttributeName.ccs_request_id.name(), ccsRequestId);
-                if (CommonFlightsManager.INSTANCE.getFlightsProvider().isFlightEnabled(CommonFlight.EXPOSE_CCS_REQUEST_ID_IN_TOKENRESPONSE)){
-                    mapWithAdditionalEntry.put(XMS_CCS_REQUEST_ID, ccsRequestId);
-                }
+                mapWithAdditionalEntry.put(XMS_CCS_REQUEST_ID, ccsRequestId);
             }
 
             final String ccsRequestSequence = response.getHeaderValue(XMS_CCS_REQUEST_SEQUENCE, 0);
