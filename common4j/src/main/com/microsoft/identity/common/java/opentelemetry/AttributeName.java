@@ -1116,4 +1116,28 @@ public enum AttributeName {
     pkeyauth_challenging_origin_source,
 
     //endregion
+
+    //region Broker discovery latency telemetry attributes
+
+    /**
+     * Discovery protocol version or resolution path used for active broker discovery.
+     * Restricted to the closed non-PII allowlist in {@link BrokerDiscoveryTelemetryConstants}
+     * ({@code "0"}, {@code "1"}, {@code "2"}, {@code "cache"}, {@code "broker_cache"},
+     * {@code "account_manager"}, {@code "unknown"}).
+     */
+    broker_discovery_protocol_version,
+
+    /**
+     * Number of installed, signature-validated candidate broker apps evaluated during active
+     * broker discovery ({@code Long >= 0}).
+     */
+    broker_discovery_candidate_count,
+
+    /**
+     * Monotonic total duration in milliseconds for an active broker discovery call, measured from
+     * public entry (including lock wait) to completion ({@code Long >= 0}).
+     */
+    broker_discovery_total_duration_ms,
+
+    //endregion
 }
