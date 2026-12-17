@@ -7,6 +7,8 @@ name: $(date:yyyyMMdd)$(rev:.r)
 trigger: none
 variables:
   - group: devex-ciam-test
+  - name: coverageBaseRevision
+    value: $[ resources.repositories['common-dev'].version ]
 
 resources:
   repositories:
@@ -22,6 +24,9 @@ pool:
 stages:
   - stage: build_and_test
     displayName: Build and Test
+    pool:
+      name: MSSecurity-1ES-Build-Agents-Pool
+      demands: ImageOverride -equals MSSecurity-1ES-Windows-2022
     jobs:
     - job: build_test
       displayName: PR Branch Testing
@@ -52,12 +57,15 @@ stages:
         displayName: Run the unit tests.
         inputs:
           cwd: $(Build.SourcesDirectory)/common-java-root
-          tasks: common4j:jacocoTestReport flight-governance:test -Psugar=true -PmockApiUrl=$(MOCK_API_URL) -PnativeAuthConfigString=$(NATIVE_AUTH_CONFIG_STRING)
+          tasks: common4j:jacocoTestReport flight-governance:test direct-log-lint:test -Psugar=true -PmockApiUrl=$(MOCK_API_URL) -PnativeAuthConfigString=$(NATIVE_AUTH_CONFIG_STRING)
           javaHomeOption: JDKVersion
           jdkVersionOption: 1.17
       - script: tree "$(Build.SourcesDirectory)" /F /A
         displayName: 'Print File Structure Tree'
-      - publish: $(Build.SourcesDirectory)/common4j/build/reports/jacoco/test/jacocoTestReport.xml
+      - template: ../templates/steps/collect-changed-files.yml
+        parameters:
+          outputDir: $(Build.SourcesDirectory)/common4j/build/reports/jacoco/test
+      - publish: $(Build.SourcesDirectory)/common4j/build/reports/jacoco/test
         artifact: jacocoReport
         displayName: 'Publish JaCoCo Report Artifact (PR Branch)'
       - task: PublishCodeCoverageResults@1
@@ -142,6 +150,7 @@ stages:
   - template: ../code-coverage/compare-code-coverage.yml
     parameters:
       commonRepoAlias: self
+      baseSourceRevision: $(coverageBaseRevision)
       dependsOn:
         - build_and_test
 ...
