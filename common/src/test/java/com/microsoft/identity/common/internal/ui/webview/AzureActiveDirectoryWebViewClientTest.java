@@ -395,7 +395,7 @@ public class AzureActiveDirectoryWebViewClientTest {
     }
 
     @Test
-    public void testComplianceRemediationDisabledPreservesWebsiteHandling() {
+    public void testComplianceRemediationDisabledPreservesWebsiteHandlingUntilClosed() {
         final ComplianceRemediationHandler handler = Mockito.mock(ComplianceRemediationHandler.class);
         final AzureActiveDirectoryWebViewClient client = Mockito.spy(mWebViewClient);
         client.setComplianceRemediationHandler(handler);
@@ -414,7 +414,7 @@ public class AzureActiveDirectoryWebViewClientTest {
         Mockito.verify(client).processWebsiteRequest(mMockWebView, url);
         client.setComplianceRemediationHandler(null);
         assertTrue(client.shouldOverrideUrlLoading(mMockWebView, request));
-        Mockito.verify(client, Mockito.times(2)).processWebsiteRequest(mMockWebView, url);
+        Mockito.verify(client, Mockito.times(1)).processWebsiteRequest(mMockWebView, url);
         Mockito.verifyNoInteractions(handler);
     }
 
@@ -666,7 +666,7 @@ public class AzureActiveDirectoryWebViewClientTest {
     }
 
     @Test
-    public void testComplianceRemediationProtocolDisabledPreservesLegacyHandling() throws ClientException {
+    public void testComplianceRemediationProtocolDisabledPreservesLegacyHandlingUntilClosed() throws ClientException {
         setComplianceRemediationFlights(true, false);
         final IAuthorizationCompletionCallback callback = Mockito.mock(IAuthorizationCompletionCallback.class);
         final AzureActiveDirectoryWebViewClient client = Mockito.spy(
@@ -680,7 +680,7 @@ public class AzureActiveDirectoryWebViewClientTest {
         Mockito.verify(callback).onChallengeResponseReceived(any(RawAuthorizationResult.class));
         client.setComplianceRemediationHandler(null);
         assertTrue(client.shouldOverrideUrlLoading(mMockWebView, remediationNavigation(url)));
-        Mockito.verify(callback, Mockito.times(2)).onChallengeResponseReceived(any(RawAuthorizationResult.class));
+        Mockito.verify(callback, Mockito.times(1)).onChallengeResponseReceived(any(RawAuthorizationResult.class));
         Mockito.verifyNoInteractions(handler);
         Mockito.verify(client, never()).processWebsiteRequest(any(), anyString());
     }

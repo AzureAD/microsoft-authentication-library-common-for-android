@@ -77,6 +77,7 @@ class ComplianceRemediationCancellationTest {
     private val launcher = mock<ActivityResultLauncher<Intent>>()
     private val webView = mock<WebView>()
     private val fragment = CapturingFragment()
+    private val flights = mock<IFlightsProvider>()
     private val target = ResolveInfo().apply {
         activityInfo = ActivityInfo().apply {
             packageName = COMPANY_PORTAL_APP_PACKAGE_NAME
@@ -96,7 +97,6 @@ class ComplianceRemediationCancellationTest {
 
     @Before
     fun setUp() {
-        val flights = mock<IFlightsProvider>()
         whenever(flights.isFlightEnabled(CommonFlight.ENABLE_COMPLIANCE_REMEDIATION_RETURN)).thenReturn(true)
         whenever(flights.isFlightEnabled(CommonFlight.ENABLE_MSAUTH_COMPLIANCE_REMEDIATION_RETURN))
             .thenReturn(true)
@@ -192,6 +192,23 @@ class ComplianceRemediationCancellationTest {
     }
 
     @Test
+    fun cancellationBeforeCleanupConsumesBrowserComplianceNavigationWithMasterFlightDisabled() {
+        assertPreCleanupNavigationConsumed(portal, CommonFlight.ENABLE_COMPLIANCE_REMEDIATION_RETURN)
+    }
+
+    @Test
+    fun cancellationBeforeCleanupConsumesCustomComplianceNavigationWithMasterFlightDisabled() {
+        assertPreCleanupNavigationConsumed(
+            complianceRedirect, CommonFlight.ENABLE_COMPLIANCE_REMEDIATION_RETURN)
+    }
+
+    @Test
+    fun cancellationBeforeCleanupConsumesCustomComplianceNavigationWithSubFlightDisabled() {
+        assertPreCleanupNavigationConsumed(
+            complianceRedirect, CommonFlight.ENABLE_MSAUTH_COMPLIANCE_REMEDIATION_RETURN)
+    }
+
+    @Test
     fun cancellationAfterCleanupConsumesBrowserComplianceNavigation() {
         assertPostCleanupNavigationConsumed(portal)
     }
@@ -199,6 +216,23 @@ class ComplianceRemediationCancellationTest {
     @Test
     fun cancellationAfterCleanupConsumesCustomComplianceNavigation() {
         assertPostCleanupNavigationConsumed(complianceRedirect)
+    }
+
+    @Test
+    fun cancellationAfterCleanupConsumesBrowserComplianceNavigationWithMasterFlightDisabled() {
+        assertPostCleanupNavigationConsumed(portal, CommonFlight.ENABLE_COMPLIANCE_REMEDIATION_RETURN)
+    }
+
+    @Test
+    fun cancellationAfterCleanupConsumesCustomComplianceNavigationWithMasterFlightDisabled() {
+        assertPostCleanupNavigationConsumed(
+            complianceRedirect, CommonFlight.ENABLE_COMPLIANCE_REMEDIATION_RETURN)
+    }
+
+    @Test
+    fun cancellationAfterCleanupConsumesCustomComplianceNavigationWithSubFlightDisabled() {
+        assertPostCleanupNavigationConsumed(
+            complianceRedirect, CommonFlight.ENABLE_MSAUTH_COMPLIANCE_REMEDIATION_RETURN)
     }
 
     @Test
@@ -276,10 +310,22 @@ class ComplianceRemediationCancellationTest {
         assertTrue(fragment.results.isEmpty())
     }
 
-    private fun assertPostCleanupNavigationConsumed(url: String) {
+    private fun assertPreCleanupNavigationConsumed(url: String, disabledFlight: CommonFlight) {
+        cancelAuthorization()
+        verify(launcher, never()).unregister()
+        whenever(flights.isFlightEnabled(disabledFlight)).thenReturn(false)
+
+        assertTrue(client.shouldOverrideUrlLoading(webView, navigation(url)))
+
+        assertNoContinuationAfterCancellation()
+        verify(launcher, never()).launch(any())
+    }
+
+    private fun assertPostCleanupNavigationConsumed(url: String, disabledFlight: CommonFlight? = null) {
         cancelAuthorization()
         shadowOf(Looper.getMainLooper()).idle()
         verify(launcher).unregister()
+        disabledFlight?.let { whenever(flights.isFlightEnabled(it)).thenReturn(false) }
 
         assertTrue(client.shouldOverrideUrlLoading(webView, navigation(url)))
 
