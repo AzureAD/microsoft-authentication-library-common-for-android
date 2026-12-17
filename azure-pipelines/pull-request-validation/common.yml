@@ -26,6 +26,9 @@ stages:
     jobs:
     - job: build_test
       displayName: PR Branch Testing
+      pool:
+        name: MSSecurity-1ES-Build-Agents-Pool
+        demands: ImageOverride -equals MSSecurity-1ES-Windows-2022
       cancelTimeoutInMinutes: 1
       variables:
         Codeql.Enabled: true
@@ -82,6 +85,9 @@ stages:
 
     - job: build_test_dev
       displayName: Dev Branch Testing
+      pool:
+        name: MSSecurity-1ES-Build-Agents-Pool
+        demands: ImageOverride -equals MSSecurity-1ES-Windows-2022
       cancelTimeoutInMinutes: 1
       continueOnError: true
       variables:
