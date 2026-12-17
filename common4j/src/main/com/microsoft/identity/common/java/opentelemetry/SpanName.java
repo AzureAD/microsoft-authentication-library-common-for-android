@@ -171,5 +171,21 @@ public enum SpanName {
     /**
      * Broker Auth UX bridge lifetime guardrails, not authentication outcome or latency.
      */
-    AuthUxBridge
+    AuthUxBridge,
+
+    /**
+     * Span name for client-side active broker discovery invocations in {@code BrokerDiscoveryClient}
+     * (covering in-memory cache, persistent cache, IPC query, AccountManager backoff/fallback, and
+     * forced rediscovery). Emitted only when {@code EnableBrokerDiscoveryLatencyTelemetry} is
+     * enabled.
+     */
+    BrokerDiscoveryClientGetActiveBroker,
+
+    /**
+     * Span name for broker-side cache hit or AccountManager-backoff short-circuit paths in
+     * {@code BrokerDiscoveryManager#getActiveBroker}. Distinct from
+     * {@link #BrokerDiscoveryManagerPerformDiscoveryProcess}, which covers full broker discovery
+     * elections. Emitted only when {@code EnableBrokerDiscoveryLatencyTelemetry} is enabled.
+     */
+    BrokerDiscoveryManagerGetActiveBroker
 }

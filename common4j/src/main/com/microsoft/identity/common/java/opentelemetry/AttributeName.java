@@ -1116,4 +1116,38 @@ public enum AttributeName {
     pkeyauth_challenging_origin_source,
 
     //endregion
+
+    //region Active broker discovery latency telemetry
+
+    /**
+     * Active broker discovery protocol version resolved during discovery (String, non-PII
+     * SystemMetadata). Bounded to numeric protocol versions ({@code "0"}, {@code "1"}, {@code "2"},
+     * max 4 ASCII digits) or closed sentinels ({@code "cached"}, {@code "account_manager"},
+     * {@code "unresolved"}).
+     */
+    broker_discovery_protocol_version,
+
+    /**
+     * Number of installed, signature-validated broker candidate apps evaluated during active broker
+     * discovery (Long, non-negative integer {@code >= 0L}, non-PII SystemMetadata). Zero on cache
+     * hit or AccountManager-backoff short-circuit paths.
+     */
+    broker_discovery_candidate_count,
+
+    /**
+     * Total monotonic duration of an active broker discovery invocation in milliseconds (Long,
+     * non-negative {@code >= 0L}, computed via {@code System.nanoTime()} from pre-lock / pre-cache
+     * entry, non-PII SystemMetadata).
+     */
+    broker_discovery_duration_ms,
+
+    /**
+     * Source path that satisfied or terminated active broker discovery (String, non-PII
+     * SystemMetadata). Bounded closed set of static literals: {@code "in_memory_cache"},
+     * {@code "cache"}, {@code "ipc_query"}, {@code "force_rediscovery"}, {@code "full_discovery"},
+     * {@code "account_manager_backoff"}, or {@code "account_manager_fallback"}.
+     */
+    broker_data_source,
+
+    //endregion
 }
