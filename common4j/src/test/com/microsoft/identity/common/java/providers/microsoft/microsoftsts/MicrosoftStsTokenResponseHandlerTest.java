@@ -44,6 +44,7 @@ import org.mockito.Mockito;
 import java.util.Collections;
 import java.util.HashMap;
 import java.util.List;
+import java.util.Map;
 
 import io.opentelemetry.api.trace.Span;
 
@@ -226,6 +227,47 @@ public class MicrosoftStsTokenResponseHandlerTest {
             Assert.assertTrue(tokenResult.getSuccess());
             Mockito.verify(mockSpan, Mockito.never()).setAttribute(
                     AttributeName.server_error.name(), "AADSTS50058");
+        }
+    }
+
+    @SneakyThrows
+    @Test
+    public void testHandleTokenResponse_withCcsRequestIdHeader_exposedInExtraParameters() {
+        // No flight setup: since ExposeCcsRequestIdInTokenResponse was retired, the
+        // xms-ccs-requestid header value is always exposed in the token response extra parameters.
+        final String ccsRequestId = "mock-ccs-request-id";
+        final HashMap<String, List<String>> headers = new HashMap<>();
+        headers.put("Content-Type", Collections.singletonList("application/json; charset=utf-8"));
+        headers.put(HttpConstants.HeaderField.XMS_CCS_REQUEST_ID,
+                Collections.singletonList(ccsRequestId));
+
+        final HttpResponse response = new HttpResponse(200, MOCK_TOKEN_SUCCESS_RESPONSE, headers);
+        final MicrosoftStsTokenResponseHandler handler = new MicrosoftStsTokenResponseHandler();
+
+        final Span mockSpan = mock(Span.class);
+        when(mockSpan.setAttribute(Mockito.anyString(), Mockito.anyString())).thenReturn(mockSpan);
+
+        try (MockedStatic<SpanExtension> mockedExtension = Mockito.mockStatic(SpanExtension.class)) {
+            mockedExtension.when(SpanExtension::current).thenReturn(mockSpan);
+
+            final TokenResult tokenResult = handler.handleTokenResponse(response);
+
+            Assert.assertNotNull(tokenResult);
+            Assert.assertTrue(tokenResult.getSuccess());
+            Assert.assertTrue(tokenResult.getSuccessResponse() instanceof MicrosoftStsTokenResponse);
+            final MicrosoftStsTokenResponse successResponse =
+                    (MicrosoftStsTokenResponse) tokenResult.getSuccessResponse();
+            Assert.assertNotNull(successResponse.getExtraParameters());
+
+            final Map<String, String> extraParameters = new HashMap<>();
+            for (final Map.Entry<String, String> entry : successResponse.getExtraParameters()) {
+                extraParameters.put(entry.getKey(), entry.getValue());
+            }
+            Assert.assertEquals(ccsRequestId,
+                    extraParameters.get(HttpConstants.HeaderField.XMS_CCS_REQUEST_ID));
+
+            // Existing telemetry is preserved.
+            verify(mockSpan).setAttribute(AttributeName.ccs_request_id.name(), ccsRequestId);
         }
     }
 
