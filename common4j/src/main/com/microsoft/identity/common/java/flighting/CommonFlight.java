@@ -63,14 +63,6 @@ public enum CommonFlight implements IFlightConfig {
             type = FlagType.RELEASE)
     USE_NETWORK_CAPABILITY_FOR_NETWORK_CHECK("UseNetworkCapabilityForNetworkCheck", false),
     /**
-     * Flight to control whether to expose the CCS (CachedCredService) request ID in TokenResponse.
-     * This flight is default-on 
-     */
-    @FlightMeta(
-            owner = "androididentity",
-            type = FlagType.RELEASE)
-    EXPOSE_CCS_REQUEST_ID_IN_TOKENRESPONSE("ExposeCcsRequestIdInTokenResponse", true),
-    /**
      * Flight to control whether to expose the CCS (CachedCredService) request sequence in TokenResponse.
      * This flight is default-on 
      */
