@@ -1034,13 +1034,13 @@ public enum AttributeName {
      */
     operation_outcome,
 
-    /** Initial compliance-navigation flight cohort on the span; effective flight on routing events. */
+    /** Effective flight at admission, shared by the attempt span and its routing event. */
     compliance_remediation_flight_enabled,
 
-    /** Latest recognized routing event's format: browser_compliance or msauth_compliance. */
+    /** Admitted attempt's redirect format: browser_compliance or msauth_compliance. */
     compliance_remediation_redirect_type,
 
-    /** Latest selected route: management_app or website; does not imply remediation success. */
+    /** Attempt's selected route: management_app or website; does not imply remediation success. */
     compliance_remediation_route,
 
     /** Bounded selection/failure reason, terminal authorization result code, or view/fragment teardown. */

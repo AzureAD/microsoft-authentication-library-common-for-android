@@ -148,7 +148,7 @@ class ComplianceRemediationHandlerTest {
     }
 
     @Test
-    fun routingAndSequentialHandoffsShareObservationAndConsumeEachReturnOnce() {
+    fun routingAndSequentialHandoffsEndEachAttemptAndConsumeEachReturnOnce() {
         telemetry.recordNavigation(true, true, "browser_compliance")
         assertTrue(handler.tryLaunch())
         handler.onRemediationActivityResult()
@@ -161,8 +161,8 @@ class ComplianceRemediationHandlerTest {
         assertTrue(handler.tryLaunch())
         handler.onRemediationActivityResult()
         verify(recheck, times(2)).accept(webView)
-        verify(spanFactory).createSpanFromParent(eq("ComplianceRemediation"), anyOrNull(), any())
-        verify(span, never()).end()
+        verify(spanFactory, times(2)).createSpanFromParent(eq("ComplianceRemediation"), anyOrNull(), any())
+        verify(span, times(2)).end()
     }
 
     @Test
@@ -207,6 +207,49 @@ class ComplianceRemediationHandlerTest {
     }
 
     @Test
+    fun synchronousReturnReenteringLaunchKeepsAttemptEventsAndDispatchTimesSeparate() {
+        val nextSpan = mock<Span>()
+        whenever(spanFactory.createSpanFromParent(any(), anyOrNull(), any())).thenReturn(span, nextSpan)
+        var launches = 0
+        doAnswer {
+            if (launches++ == 0) handler.onRemediationActivityResult(Activity.RESULT_CANCELED)
+            null
+        }.whenever(launcher).launch(any())
+        var rechecks = 0
+        doAnswer {
+            if (rechecks++ == 0) {
+                assertTrue(handler.tryLaunch())
+                ShadowSystemClock.advanceBy(Duration.ofMillis(20))
+            }
+            null
+        }.whenever(recheck).accept(webView)
+
+        assertTrue(handler.tryLaunch())
+        verify(span).end()
+        verify(nextSpan, never()).end()
+        ShadowSystemClock.advanceBy(Duration.ofMillis(5))
+        handler.onRemediationActivityResult(Activity.RESULT_OK)
+        handler.onRemediationActivityResult(Activity.RESULT_OK)
+
+        val firstReturn = argumentCaptor<Attributes>()
+        val nextReturn = argumentCaptor<Attributes>()
+        verify(span).addEvent(eq("compliance_remediation_return"), firstReturn.capture())
+        verify(nextSpan).addEvent(eq("compliance_remediation_return"), nextReturn.capture())
+        val resultKey = AttributeKey.stringKey(AttributeName.compliance_remediation_android_result.name)
+        val durationKey = AttributeKey.longKey(AttributeName.compliance_remediation_handoff_duration_ms.name)
+        assertEquals("canceled", firstReturn.firstValue.get(resultKey))
+        assertNull(firstReturn.firstValue.get(durationKey))
+        assertEquals("ok", nextReturn.firstValue.get(resultKey))
+        assertEquals(25L, nextReturn.firstValue.get(durationKey))
+        verify(span).addEvent(eq("compliance_remediation_launch"), any<Attributes>())
+        verify(nextSpan).addEvent(eq("compliance_remediation_launch"), any<Attributes>())
+        verify(span).addEvent(eq("compliance_remediation_recheck"), any<Attributes>())
+        verify(nextSpan).addEvent(eq("compliance_remediation_recheck"), any<Attributes>())
+        verify(span).end()
+        verify(nextSpan).end()
+    }
+
+    @Test
     fun returnWithoutLaunchDoesNotReplayAuthorization() {
         handler.onRemediationActivityResult()
         verifyNoInteractions(recheck, launcher, errors)
@@ -229,8 +272,7 @@ class ComplianceRemediationHandlerTest {
         active = true
         handler.onRemediationActivityResult()
         verifyNoInteractions(recheck)
-        assertEquals(listOf("compliance_remediation_launch", "compliance_remediation_return",
-            "compliance_remediation_return"), events.map { it.first })
+        assertEquals(listOf("compliance_remediation_launch", "compliance_remediation_return"), events.map { it.first })
     }
 
     @Test
@@ -522,21 +564,20 @@ class ComplianceRemediationHandlerTest {
         handler.onRemediationActivityResult(Activity.RESULT_OK)
 
         val returns = events.filter { it.first == "compliance_remediation_return" }.map { it.second }
-        assertEquals(listOf("accepted", "ignored_duplicate", "accepted"),
+        assertEquals(listOf("accepted", "accepted"),
             returns.map { it.get(AttributeKey.stringKey(AttributeName.operation_outcome.name)) })
         assertEquals("canceled", returns[0].get(AttributeKey.stringKey(AttributeName.compliance_remediation_android_result.name)))
         assertEquals(42L, returns[0].get(AttributeKey.longKey(AttributeName.compliance_remediation_handoff_duration_ms.name)))
         assertEquals("ok", returns[1].get(AttributeKey.stringKey(AttributeName.compliance_remediation_android_result.name)))
-        assertNull(returns[1].get(AttributeKey.longKey(AttributeName.compliance_remediation_handoff_duration_ms.name)))
-        assertEquals(10L, returns[2].get(AttributeKey.longKey(AttributeName.compliance_remediation_handoff_duration_ms.name)))
+        assertEquals(10L, returns[1].get(AttributeKey.longKey(AttributeName.compliance_remediation_handoff_duration_ms.name)))
         assertEquals(2, events.count { it.first == "compliance_remediation_recheck" })
         assertEquals(listOf("dispatched", "dispatched"), events.filter { it.first == "compliance_remediation_recheck" }
             .map { it.second.get(AttributeKey.stringKey(AttributeName.operation_outcome.name)) })
         assertEquals(listOf("dispatched", "dispatched"),
             events.filter { it.first == "compliance_remediation_launch" }
                 .map { it.second.get(AttributeKey.stringKey(AttributeName.operation_outcome.name)) })
-        verify(span).setAttribute(AttributeName.correlation_id.name, "synthetic-correlation")
-        verify(span).setAttribute(AttributeName.tenant_id.name, "synthetic-tenant")
+        verify(span, times(2)).setAttribute(AttributeName.correlation_id.name, "synthetic-correlation")
+        verify(span, times(2)).setAttribute(AttributeName.tenant_id.name, "synthetic-tenant")
         verify(recheck, times(2)).accept(webView)
         verifyNoInteractions(errors)
     }
@@ -603,11 +644,14 @@ class ComplianceRemediationHandlerTest {
         try {
             Context.root().with(Span.wrap(ambient)).makeCurrent().use {
                 assertTrue(ownedHandler.tryLaunch())
+                ownedHandler.onRemediationActivityResult(Activity.RESULT_OK)
+                assertTrue(ownedHandler.tryLaunch())
+                ownedHandler.onRemediationActivityResult(Activity.RESULT_CANCELED)
                 assertEquals(ambient, Span.current().spanContext)
             }
-            verify(spanFactory).createSpanFromParent("ComplianceRemediation", parent, "synthetic.caller")
-            verify(span).setAttribute(AttributeName.correlation_id.name, "request-correlation")
-            verify(span).setAttribute(AttributeName.tenant_id.name, "request-tenant")
+            verify(spanFactory, times(2)).createSpanFromParent("ComplianceRemediation", parent, "synthetic.caller")
+            verify(span, times(2)).setAttribute(AttributeName.correlation_id.name, "request-correlation")
+            verify(span, times(2)).setAttribute(AttributeName.tenant_id.name, "request-tenant")
         } finally {
             ownedHandler.invalidate()
             ownedHandler.finishTelemetry()

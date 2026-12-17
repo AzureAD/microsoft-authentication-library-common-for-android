@@ -36,7 +36,7 @@ import io.opentelemetry.api.trace.Span
 import io.opentelemetry.context.Context
 
 /**
- * One lazy observation of a live authorization request, shared by routing and remediation.
+ * Request-owned coordinator creating one observation per admitted remediation attempt.
  * All operations run on main except [invalidate], which prevents later initialization immediately.
  */
 internal class ComplianceRemediationTelemetry(
@@ -47,40 +47,49 @@ internal class ComplianceRemediationTelemetry(
     private val requestContext = (activity as? AuthorizationActivity)?.otelContext ?: Context.root()
     private val requestParent = (activity as? AuthorizationActivity)?.spanContext
         ?: Span.fromContext(requestContext).spanContext
-    private var started = false
-    private var span: Span? = null
+    private var attempt: Attempt? = null
+    private var recordingAttempt: Attempt? = null
     @Volatile
     private var closing = false
-    private var finishRequested = false
-    private var operations = 0
+    private class Attempt {
+        var span: Span? = null
+        var navigationRecorded = false
+        var finishRequested = false
+        var operations = 0
+    }
 
-    /** Captures the initial flight cohort once, even if later navigation observes a new value. */
+    /** Captures the flight cohort once per attempt, always using the original authorization parent. */
     @MainThread
     fun start(enabled: Boolean) {
-        if (started || closing) return
-        started = true
+        if (attempt != null || closing) return
+        val current = Attempt()
+        attempt = current
         recordSafely {
             val baggage = Baggage.fromContext(requestContext)
             requestContext.makeCurrent().use {
-                span = OTelUtility.createSpanFromParent(
+                current.span = OTelUtility.createSpanFromParent(
                     SpanName.ComplianceRemediation.name, requestParent,
                     baggage.getEntryValue(AttributeName.calling_package_name.name).orEmpty(),
                 )
             }
             (correlationId ?: baggage.getEntryValue(AttributeName.correlation_id.name))?.let {
-                span?.setAttribute(AttributeName.correlation_id.name, it)
+                current.span?.setAttribute(AttributeName.correlation_id.name, it)
             }
-            tenantId?.let { span?.setAttribute(AttributeName.tenant_id.name, it) }
-            span?.setAttribute(AttributeName.compliance_remediation_flight_enabled.name, enabled)
+            tenantId?.let { current.span?.setAttribute(AttributeName.tenant_id.name, it) }
+            current.span?.setAttribute(AttributeName.compliance_remediation_flight_enabled.name, enabled)
         }
     }
 
-    /** Records each routing decision without creating another observation or changing its cohort. */
+    /** Pending duplicate navigation neither creates an attempt nor overwrites its routing decision. */
     @MainThread
     fun recordNavigation(enabled: Boolean, hasHandler: Boolean, redirectType: String) {
         if (closing) return
         start(enabled)
+        val current = attempt ?: return
+        if (current.navigationRecorded) return
+        current.navigationRecorded = true
         recordEvent(
+            current,
             "compliance_remediation_routing",
             if (enabled && hasHandler) "native_handling" else "legacy_handling",
             extra = Attributes.builder()
@@ -90,22 +99,42 @@ internal class ComplianceRemediationTelemetry(
         )
     }
 
-    /** Allows synchronous terminal callbacks to finish recording before the shared span ends. */
+    /** Keeps synchronous launch/recheck tails on their admitted attempt until they unwind. */
     @MainThread
     fun <T> observe(action: () -> T): T {
-        operations++
+        val previous = recordingAttempt
+        val current = attempt ?: previous
+        recordingAttempt = current
+        current?.let { it.operations++ }
         try {
             return action()
         } finally {
-            operations--
-            if (finishRequested && operations == 0) finish()
+            recordingAttempt = previous
+            current?.let {
+                it.operations--
+                if (it.finishRequested) finishAttempt(it)
+            }
         }
     }
 
-    /** Updates the latest admitted route; it is not a history of individual attempts. */
+    /** Completes legacy handling unless a native handoff still owns the attempt's lifetime. */
+    @MainThread
+    @JvmOverloads
+    fun runLegacyNavigation(completeAttempt: Boolean = true, action: Runnable) {
+        observe {
+            try {
+                action.run()
+            } finally {
+                if (completeAttempt) endAttempt()
+            }
+        }
+    }
+
+    /** Records the actual route on the admitted attempt, including a synchronous operation's tail. */
     @MainThread
     fun recordRoute(route: String) {
-        recordSafely { span?.setAttribute(AttributeName.compliance_remediation_route.name, route) }
+        val current = recordingAttempt ?: attempt
+        recordSafely { current?.span?.setAttribute(AttributeName.compliance_remediation_route.name, route) }
     }
 
     /** Adds diagnostics only to an existing observation, including an admitted operation's tail. */
@@ -116,7 +145,17 @@ internal class ComplianceRemediationTelemetry(
         reason: String? = null,
         extra: Attributes = Attributes.empty(),
     ) {
-        val current = span ?: return
+        recordEvent(recordingAttempt ?: attempt, name, outcome, reason, extra)
+    }
+
+    private fun recordEvent(
+        attempt: Attempt?,
+        name: String,
+        outcome: String,
+        reason: String? = null,
+        extra: Attributes = Attributes.empty(),
+    ) {
+        val current = attempt?.span ?: return
         recordSafely {
             val attributes = extra.toBuilder().put(AttributeName.operation_outcome.name, outcome)
             reason?.let { attributes.put(AttributeName.compliance_remediation_reason.name, it) }
@@ -130,15 +169,28 @@ internal class ComplianceRemediationTelemetry(
         closing = true
     }
 
-    /** Ends at most once, after any already-admitted synchronous operation has unwound. */
+    /** Releases admission for the next attempt; admitted operations retain their original span. */
+    @MainThread
+    fun endAttempt() {
+        val current = recordingAttempt ?: attempt ?: return
+        finishAttempt(current)
+    }
+
+    private fun finishAttempt(current: Attempt) {
+        if (attempt === current) attempt = null
+        current.finishRequested = true
+        if (current.operations != 0) return
+        val span = current.span ?: return
+        current.span = null
+        recordSafely { span.end() }
+    }
+
+    /** Permanently closes admission and ends active observations after admitted operations unwind. */
     @MainThread
     fun finish() {
         invalidate()
-        finishRequested = true
-        if (operations != 0) return
-        val current = span ?: return
-        span = null
-        recordSafely { current.end() }
+        attempt?.let { finishAttempt(it) }
+        recordingAttempt?.let { finishAttempt(it) }
     }
 
     private inline fun recordSafely(action: () -> Unit) {

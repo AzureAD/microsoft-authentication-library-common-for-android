@@ -688,7 +688,7 @@ public class AzureActiveDirectoryWebViewClient extends OAuth2WebViewClient {
         mComplianceRemediationHandler = handler;
     }
 
-    /** Initializes one lazy observation, also shared with the optional native handoff handler. */
+    /** Initializes the request's lazy attempt coordinator, shared with the optional handoff handler. */
     @MainThread
     @NonNull
     public ComplianceRemediationTelemetry initializeComplianceRemediationTelemetry() {
@@ -840,7 +840,11 @@ public class AzureActiveDirectoryWebViewClient extends OAuth2WebViewClient {
                 }
                 Logger.info(methodTag,"It is an external website request");
                 // Preserve existing website handling when the remediation handoff does not apply.
-                processWebsiteRequest(view, url);
+                if (isComplianceLink) {
+                    runLegacyComplianceNavigation(() -> processWebsiteRequest(view, url));
+                } else {
+                    processWebsiteRequest(view, url);
+                }
             } else if (isInstallRequestUrl(formattedURL)) {
                 if (isForMainFrame && ComplianceRemediationUrl.isComplianceRedirect(url)) {
                     if (mComplianceRemediationRequestClosed) {
@@ -859,6 +863,9 @@ public class AzureActiveDirectoryWebViewClient extends OAuth2WebViewClient {
                         processComplianceRemediationRequest(view, url);
                         return true;
                     }
+                    Logger.info(methodTag,"It is an install request");
+                    runLegacyComplianceNavigation(() -> processInstallRequest(view, url));
+                    return true;
                 }
                 Logger.info(methodTag,"It is an install request");
                 processInstallRequest(view, url);
@@ -1523,7 +1530,18 @@ public class AzureActiveDirectoryWebViewClient extends OAuth2WebViewClient {
         mSwitchBrowserProtocolCoordinator.processSwitchBrowserRedirectAsync(url, mRequestUrl, mRedirectUrl);
     }
 
-    /** Observes eligible navigation on the request's shared span without changing routing. */
+    /** Completes only the attempt when legacy compliance routing returns. */
+    private void runLegacyComplianceNavigation(@NonNull final Runnable action) {
+        if (mComplianceRemediationTelemetry == null) {
+            action.run();
+        } else {
+            final ComplianceRemediationHandler handler = mComplianceRemediationHandler;
+            mComplianceRemediationTelemetry.runLegacyNavigation(
+                    handler == null || !handler.isAwaitingRemediationResult(), action);
+        }
+    }
+
+    /** Observes admitted navigation without changing routing. */
     private void recordComplianceRemediationFlight(
             final boolean enabled,
             @NonNull final String redirectType) {

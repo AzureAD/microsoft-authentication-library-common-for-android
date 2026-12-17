@@ -138,6 +138,7 @@ import java.util.IdentityHashMap;
 import java.util.Map;
 import java.util.ArrayList;
 import java.util.Arrays;
+import java.util.Collections;
 import java.util.List;
 import java.util.Set;
 import java.util.concurrent.TimeUnit;
@@ -798,9 +799,11 @@ public class AzureActiveDirectoryWebViewClientTest {
             client.setComplianceRemediationHandler(handler);
         }
         final String website = "browser://portal.manage.microsoft.com/?portalAction=Compliance";
+        RecordingSpan pendingSpan = null;
         for (final String url : Arrays.asList(website, "msauth://compliance?intuneRedirectUrl="
                 + Uri.encode("https://portal.manage.microsoft.com/?portalAction=Compliance"))) {
             final boolean navigationEnabled = enabled && (url.equals(website) || msauthEnabled);
+            final boolean alreadyPending = pendingSpan != null && pendingSpan.mEndCount == 0;
             if (navigationEnabled) {
                 Mockito.doAnswer(invocation -> {
                     assertNotNull(telemetry.captured());
@@ -813,17 +816,23 @@ public class AzureActiveDirectoryWebViewClientTest {
 
             final RecordingSpan span = telemetry.captured();
             assertNotNull(span);
-            assertEquals(enabled, span.attribute(AttributeName.compliance_remediation_flight_enabled.name()));
+            assertEquals(alreadyPending || navigationEnabled,
+                    span.attribute(AttributeName.compliance_remediation_flight_enabled.name()));
             final Attributes routing = span.mEvents.get(
                     span.mEventNames.lastIndexOf("compliance_remediation_routing"));
-            assertEquals(url.equals(website) ? "browser_compliance" : "msauth_compliance",
+            assertEquals(url.equals(website) || alreadyPending ? "browser_compliance" : "msauth_compliance",
                     routing.get(AttributeKey.stringKey(AttributeName.compliance_remediation_redirect_type.name())));
-            assertEquals(navigationEnabled ? "native_handling" : "legacy_handling",
+            assertEquals(navigationEnabled || alreadyPending ? "native_handling" : "legacy_handling",
                     routing.get(AttributeKey.stringKey(AttributeName.operation_outcome.name())));
-            assertEquals(navigationEnabled,
+            assertEquals(navigationEnabled || alreadyPending,
                     routing.get(AttributeKey.booleanKey(AttributeName.compliance_remediation_flight_enabled.name())));
             assertEquals("homeTenantId", span.attribute(AttributeName.tenant_id.name()));
-            assertEquals(0, span.mEndCount);
+            assertEquals(navigationEnabled ? 0 : 1, span.mEndCount);
+            if (alreadyPending) {
+                assertSame(pendingSpan, span);
+                assertEquals(1, span.mEvents.size());
+            }
+            pendingSpan = span;
         }
         if (enabled) {
             Mockito.verify(handler, Mockito.times(msauthEnabled ? 2 : 1)).tryLaunch();
@@ -848,6 +857,37 @@ public class AzureActiveDirectoryWebViewClientTest {
         assertSame(span, telemetry.captured());
         assertEquals(1, span.mEndCount);
         assertEquals(eventCount, span.mEvents.size());
+    }
+
+    @Test
+    @Config(shadows = {ShadowProcessUtil.class})
+    public void testPendingNativeAttemptRemainsOpenWhenFlightChangesToLegacyRouting() throws ClientException {
+        setComplianceRemediationFlights(true, true);
+        final IAuthorizationCompletionCallback callback = Mockito.mock(IAuthorizationCompletionCallback.class);
+        final AzureActiveDirectoryWebViewClient client = Mockito.spy(
+                buildClientWithRedirectUri(callback, TEST_REDIRECT_URI));
+        client.initializeComplianceRemediationTelemetry();
+        final CapturingSpanFactory telemetry = new CapturingSpanFactory(SpanName.ComplianceRemediation.name());
+        OTelUtility.setSpanFactory(telemetry);
+        final ComplianceRemediationHandler handler = Mockito.mock(ComplianceRemediationHandler.class);
+        when(handler.tryLaunch()).thenReturn(true);
+        when(handler.isAwaitingRemediationResult()).thenReturn(true);
+        client.setComplianceRemediationHandler(handler);
+        assertTrue(client.shouldOverrideUrlLoading(mMockWebView,
+                remediationNavigation("browser://portal.manage.microsoft.com/?portalAction=Compliance")));
+        final RecordingSpan span = telemetry.captured();
+
+        setComplianceRemediationFlights(false, false);
+        final String legacyUrl = "msauth://compliance?intuneRedirectUrl="
+                + Uri.encode("https://portal.manage.microsoft.com/?portalAction=Compliance");
+        assertTrue(client.shouldOverrideUrlLoading(mMockWebView, remediationNavigation(legacyUrl)));
+        assertSame(span, telemetry.captured());
+        assertEquals(0, span.mEndCount);
+        assertEquals(Collections.singletonList("compliance_remediation_routing"), span.mEventNames);
+        Mockito.verify(callback).onChallengeResponseReceived(any(RawAuthorizationResult.class));
+        Mockito.verify(handler).tryLaunch();
+        client.closeComplianceRemediation("CANCELLED");
+        assertEquals(1, span.mEndCount);
     }
 
     @Test
@@ -943,7 +983,7 @@ public class AzureActiveDirectoryWebViewClientTest {
             Mockito.verify(span).setAttribute(AttributeName.compliance_remediation_flight_enabled.name(), false);
             Mockito.verify(span).setAttribute(AttributeName.correlation_id.name(), "request-correlation");
             Mockito.verify(span).setAttribute(AttributeName.tenant_id.name(), "homeTenantId");
-            Mockito.verify(span, never()).end();
+            Mockito.verify(span).end();
             client.closeComplianceRemediation("CANCELLED");
             Mockito.verify(span).end();
         }

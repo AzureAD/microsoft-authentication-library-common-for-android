@@ -62,7 +62,8 @@ internal class ComplianceRemediationHandler(
     private val telemetry: ComplianceRemediationTelemetry,
 ) {
     /** Main-thread admission flag; set before launch to allow a synchronous return callback. */
-    private var isAwaitingRemediationResult = false
+    var isAwaitingRemediationResult = false
+        private set
     /** Cross-thread invalidation signal retaining the first termination reason. */
     @Volatile
     private var terminationReason: String? = null
@@ -70,6 +71,7 @@ internal class ComplianceRemediationHandler(
     private val dispatchLock = Any()
     /** Monotonic milliseconds after launch returns; null until dispatch timing is observable. */
     private var dispatchedAt: Long? = null
+    private var handoffGeneration = 0
     /** Whether this handler has lost permission to launch remediation or recheck authorization. */
     private val isInvalidated: Boolean get() = terminationReason != null
 
@@ -79,7 +81,10 @@ internal class ComplianceRemediationHandler(
      * Unexpected preparation/launch failures propagate.
      */
     @MainThread
-    fun tryLaunch(): Boolean = telemetry.observe { tryLaunchInternal() }
+    fun tryLaunch(): Boolean {
+        if (!isInvalidated) telemetry.start(true)
+        return telemetry.observe { tryLaunchInternal() }
+    }
 
     private fun tryLaunchInternal(): Boolean {
         val methodTag = "$TAG:tryLaunchInternal"
@@ -87,10 +92,10 @@ internal class ComplianceRemediationHandler(
             Logger.info(methodTag, "Skipping remediation handoff: authorization ownership was invalidated.")
             return false
         }
-        telemetry.start(true)
         val webView = activeWebView.get()
         if (webView == null) {
             Logger.info(methodTag, "Skipping remediation handoff: no active authorization WebView.")
+            telemetry.endAttempt()
             return false
         }
         if (isInvalidated) {
@@ -107,7 +112,7 @@ internal class ComplianceRemediationHandler(
     /** Runs existing website handling only while this request still owns authorization dispatch. */
     @MainThread
     fun runWebsiteFallback(fallback: Runnable) {
-        telemetry.observe {
+        telemetry.runLegacyNavigation {
             withActiveAuthorization {
                 recordRoute(ROUTE_WEBSITE)
                 fallback.run()
@@ -155,10 +160,11 @@ internal class ComplianceRemediationHandler(
                 if (isInvalidated) return true
                 isAwaitingRemediationResult = true
                 dispatchedAt = null
+                val generation = ++handoffGeneration
                 Logger.info(methodTag, "Dispatching management-app compliance remediation.")
                 launcher.launch(intent)
                 // A synchronous callback can consume the return before launch() finishes.
-                if (isAwaitingRemediationResult) {
+                if (isAwaitingRemediationResult && handoffGeneration == generation) {
                     dispatchedAt = SystemClock.elapsedRealtime()
                 }
                 recordRoute(ROUTE_MANAGEMENT_APP)
@@ -174,6 +180,7 @@ internal class ComplianceRemediationHandler(
             }
             if (exception !is ActivityNotFoundException && exception !is SecurityException) {
                 recordEvent(LAUNCH_EVENT, OUTCOME_FAILED, reason)
+                telemetry.endAttempt()
                 Logger.error(methodTag, "Unexpected failure launching compliance remediation: ${exception.javaClass.simpleName}", null)
                 throw exception
             }
@@ -197,15 +204,15 @@ internal class ComplianceRemediationHandler(
         val methodTag = "$TAG:handleRemediationActivityResult"
         if (isInvalidated) {
             Logger.info(methodTag, "Ignoring remediation return: authorization ownership was invalidated.")
-            recordReturn(resultCode, OUTCOME_IGNORED_INACTIVE, REASON_CLOSED_REQUEST)
             return
         }
         if (!isAwaitingRemediationResult) {
             Logger.info(methodTag, "Ignoring remediation return: no management-app handoff is pending.")
-            recordReturn(resultCode, OUTCOME_IGNORED_DUPLICATE)
             return
         }
         isAwaitingRemediationResult = false
+        // Release admission before recheck, which may synchronously enter the next attempt.
+        telemetry.endAttempt()
         val returnedAt = SystemClock.elapsedRealtime()
         val webView = activeWebView.get()
         if (webView == null || isInvalidated) {
@@ -253,11 +260,13 @@ internal class ComplianceRemediationHandler(
     /** Finalizes observation on the UI thread after immediate cross-thread invalidation. */
     @MainThread
     fun finishTelemetry() {
-        if (isAwaitingRemediationResult) {
-            recordEvent(INTERRUPTED_EVENT, OUTCOME_INTERRUPTED, terminationReason)
-            isAwaitingRemediationResult = false
+        telemetry.observe {
+            if (isAwaitingRemediationResult) {
+                recordEvent(INTERRUPTED_EVENT, OUTCOME_INTERRUPTED, terminationReason)
+                isAwaitingRemediationResult = false
+            }
+            telemetry.finish()
         }
-        telemetry.finish()
     }
 
     /** Returns a package-targeted Intent only after owner, availability, signer and resolution checks. */
@@ -319,7 +328,7 @@ internal class ComplianceRemediationHandler(
         recordEvent(DECISION_EVENT, route, reason)
     }
 
-    /** Latest routing outcome, not a history of all handoffs in this authorization request. */
+    /** Actual route for the current admitted attempt. */
     private fun recordRoute(route: String) {
         telemetry.recordRoute(route)
     }
@@ -345,7 +354,6 @@ internal class ComplianceRemediationHandler(
         private const val OUTCOME_FAILED = "failed"
         private const val OUTCOME_ACCEPTED = "accepted"
         private const val OUTCOME_IGNORED_INACTIVE = "ignored_inactive"
-        private const val OUTCOME_IGNORED_DUPLICATE = "ignored_duplicate"
         private const val OUTCOME_INTERRUPTED = "interrupted"
 
         private const val REASON_INACTIVE_REQUEST = "inactive_request"

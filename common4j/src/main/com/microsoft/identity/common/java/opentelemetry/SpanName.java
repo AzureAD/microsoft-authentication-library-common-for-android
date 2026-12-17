@@ -25,7 +25,7 @@ package com.microsoft.identity.common.java.opentelemetry;
 public enum SpanName {
     AcquirePrtUsingBrt,
     AcquireTokenInteractive,
-    /** Request-owned compliance observation for both flight cohorts; not handoff/token latency. */
+    /** One compliance routing/remediation attempt under authorization; not token-success latency. */
     ComplianceRemediation,
     AcquireTokenSilent,
     SetScopeForDMAgentForFoci,

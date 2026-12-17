@@ -68,32 +68,69 @@ class ComplianceRemediationTelemetryTest {
     }
 
     @Test
-    fun repeatedNavigationSharesOneObservationAndPreservesInitialDisabledCohort() {
+    fun duplicateNavigationKeepsAttemptCohortAndSequentialNavigationCreatesNewSpan() {
+        val nextSpan = mock<Span>()
+        whenever(factory.createSpanFromParent(any(), anyOrNull(), any())).thenReturn(span, nextSpan)
         telemetry.recordNavigation(false, false, "browser_compliance")
         telemetry.recordNavigation(true, true, "msauth_compliance")
-        telemetry.recordRoute("management_app")
 
         verify(factory).createSpanFromParent(eq("ComplianceRemediation"), anyOrNull(), eq(""))
         verify(span).setAttribute(AttributeName.compliance_remediation_flight_enabled.name, false)
         verify(span, never()).setAttribute(AttributeName.compliance_remediation_flight_enabled.name, true)
         val events = argumentCaptor<Attributes>()
-        verify(span, times(2)).addEvent(eq("compliance_remediation_routing"), events.capture())
+        verify(span).addEvent(eq("compliance_remediation_routing"), events.capture())
         val flight = AttributeKey.booleanKey(AttributeName.compliance_remediation_flight_enabled.name)
-        assertEquals(listOf(false, true), events.allValues.map { it.get(flight) })
+        assertEquals(false, events.firstValue.get(flight))
         val redirectType = AttributeKey.stringKey(AttributeName.compliance_remediation_redirect_type.name)
-        assertEquals(listOf("browser_compliance", "msauth_compliance"), events.allValues.map {
-            it.get(redirectType)
-        })
-        assertEquals(listOf("legacy_handling", "native_handling"), events.allValues.map {
-            it.get(AttributeKey.stringKey(AttributeName.operation_outcome.name))
-        })
-        verify(span, never()).end()
+        assertEquals("browser_compliance", events.firstValue.get(redirectType))
+        telemetry.endAttempt()
+        verify(span).end()
+
+        telemetry.recordNavigation(true, true, "msauth_compliance")
+        verify(nextSpan).setAttribute(AttributeName.compliance_remediation_flight_enabled.name, true)
+        telemetry.recordRoute("management_app")
+        verify(nextSpan).setAttribute(AttributeName.compliance_remediation_route.name, "management_app")
         telemetry.finish()
         telemetry.finish()
         telemetry.recordNavigation(false, false, "browser_compliance")
+        verify(nextSpan).end()
+        verify(factory, times(2)).createSpanFromParent(any(), anyOrNull(), any())
+    }
+
+    @Test
+    fun reentrantAttemptKeepsOuterTailOnOriginalSpanAndEndsEachOnce() {
+        val nextSpan = mock<Span>()
+        whenever(factory.createSpanFromParent(any(), anyOrNull(), any())).thenReturn(span, nextSpan)
+        telemetry.recordNavigation(true, true, "browser_compliance")
+        telemetry.observe {
+            telemetry.endAttempt()
+            telemetry.recordNavigation(true, true, "msauth_compliance")
+            telemetry.observe {
+                telemetry.recordEvent("compliance_remediation_launch", "dispatched")
+            }
+            telemetry.recordEvent("compliance_remediation_recheck", "dispatched")
+            verify(span, never()).end()
+        }
+        verify(span).addEvent(eq("compliance_remediation_recheck"), any<Attributes>())
+        verify(span, never()).addEvent(eq("compliance_remediation_launch"), any<Attributes>())
+        verify(nextSpan).addEvent(eq("compliance_remediation_launch"), any<Attributes>())
+        verify(nextSpan, never()).addEvent(eq("compliance_remediation_recheck"), any<Attributes>())
         verify(span).end()
-        verify(factory, times(1)).createSpanFromParent(any(), anyOrNull(), any())
-        verify(span, times(2)).addEvent(eq("compliance_remediation_routing"), any<Attributes>())
+        verify(nextSpan, never()).end()
+        telemetry.finish()
+        verify(nextSpan).end()
+    }
+
+    @Test
+    fun legacyNavigationEndsAttemptEvenWhenActionThrowsAndAllowsNextAttempt() {
+        telemetry.recordNavigation(false, false, "browser_compliance")
+        val failure = IllegalStateException("synthetic legacy failure")
+        assertSame(failure, assertThrows(IllegalStateException::class.java) {
+            telemetry.runLegacyNavigation { throw failure }
+        })
+        verify(span).end()
+        telemetry.recordNavigation(false, false, "msauth_compliance")
+        verify(factory, times(2)).createSpanFromParent(any(), anyOrNull(), any())
     }
 
     @Test
@@ -142,14 +179,21 @@ class ComplianceRemediationTelemetryTest {
     }
 
     @Test
-    fun initializationFailureIsNotRetriedOnLaterNavigation() {
+    fun initializationFailureIsNotRetriedWithinAttemptButNextAttemptCanStart() {
         whenever(factory.createSpanFromParent(any(), anyOrNull(), any()))
             .thenThrow(IllegalStateException("synthetic factory failure"))
+            .thenReturn(span)
         telemetry.recordNavigation(true, true, "browser_compliance")
         telemetry.recordNavigation(true, true, "msauth_compliance")
-        telemetry.finish()
         verify(factory).createSpanFromParent(any(), anyOrNull(), any())
         verifyNoInteractions(span)
+
+        telemetry.endAttempt()
+        telemetry.recordNavigation(true, true, "msauth_compliance")
+        verify(factory, times(2)).createSpanFromParent(any(), anyOrNull(), any())
+        verify(span).addEvent(eq("compliance_remediation_routing"), any<Attributes>())
+        telemetry.endAttempt()
+        verify(span).end()
     }
 
     @Test
