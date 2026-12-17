@@ -33,7 +33,6 @@ import com.microsoft.identity.common.internal.fido.FidoManagerFactory
 import com.microsoft.identity.common.internal.fido.IFidoManager
 import com.microsoft.identity.common.internal.fido.IFidoManagerProvider
 import com.microsoft.identity.common.internal.fido.TestFidoManager
-import com.microsoft.identity.common.internal.providers.oauth2.AuthorizationActivity
 import com.microsoft.identity.common.internal.ui.webview.switchbrowser.SwitchBrowserProtocolCoordinator
 import com.microsoft.identity.common.java.constants.FidoConstants
 import com.microsoft.identity.common.java.exception.ClientException
@@ -46,34 +45,18 @@ import com.microsoft.identity.common.java.opentelemetry.AttributeName
 import com.microsoft.identity.common.java.opentelemetry.DefaultOTelSpanFactory
 import com.microsoft.identity.common.java.opentelemetry.IOTelSpanFactory
 import com.microsoft.identity.common.java.opentelemetry.OTelUtility
-import com.microsoft.identity.common.java.opentelemetry.OpenTelemetryHolder
 import com.microsoft.identity.common.java.opentelemetry.SpanName
 import com.microsoft.identity.common.java.ui.webview.authorization.IAuthorizationCompletionCallback
-import io.opentelemetry.api.baggage.Baggage
-import io.opentelemetry.api.common.AttributeKey
-import io.opentelemetry.api.common.Attributes
 import io.opentelemetry.api.trace.Span
 import io.opentelemetry.api.trace.SpanContext
-import io.opentelemetry.api.trace.SpanKind
 import io.opentelemetry.api.trace.StatusCode
-import io.opentelemetry.api.trace.TraceFlags
-import io.opentelemetry.api.trace.TraceState
-import io.opentelemetry.context.Context
-import io.opentelemetry.sdk.OpenTelemetrySdk
-import io.opentelemetry.sdk.common.CompletableResultCode
-import io.opentelemetry.sdk.trace.ReadableSpan
-import io.opentelemetry.sdk.trace.SdkTracerProvider
-import io.opentelemetry.sdk.trace.SpanProcessor
-import io.opentelemetry.sdk.trace.data.LinkData
-import io.opentelemetry.sdk.trace.data.SpanData
-import io.opentelemetry.sdk.trace.samplers.Sampler
-import io.opentelemetry.sdk.trace.samplers.SamplingResult
 import kotlinx.coroutines.CancellationException
 import org.junit.After
 import org.junit.Assert.*
 import org.junit.Before
 import org.junit.Test
 import org.junit.runner.RunWith
+import org.mockito.ArgumentCaptor
 import org.mockito.Mockito.*
 import org.robolectric.Robolectric
 import org.robolectric.RobolectricTestRunner
@@ -184,95 +167,6 @@ class PasskeyEndpointDispatchTest {
     }
 
     @Test
-    fun policyCallerIsAvailableAtSdkSamplingTimeAndParentMetadataIsPreserved() {
-        enforced = true
-        val callerKey = AttributeKey.stringKey(AttributeName.calling_package_name.name)
-        val caller = "com.example.caller"
-        val parent = SpanContext.create(
-            "0123456789abcdef0123456789abcdef", "1111111111111111",
-            TraceFlags.getDefault(), TraceState.getDefault()
-        )
-        val host = mock(AuthorizationActivity::class.java)
-        `when`(host.applicationContext).thenReturn(activity.applicationContext)
-        `when`(host.spanContext).thenReturn(parent)
-        `when`(host.otelContext).thenReturn(Baggage.builder()
-            .put(callerKey.key, caller)
-            .put(AttributeName.correlation_id.name, "baggage-cid")
-            .build().storeInContext(Context.root()))
-        val client = AzureActiveDirectoryWebViewClient(
-            host, callback, mock(OnPageLoadedCallback::class.java), "app://callback",
-            mock(SwitchBrowserProtocolCoordinator::class.java), "tenant-id",
-            false, false, null, "request-cid"
-        )
-        client.setRequestUrl(originalRequestUrl)
-        val previousTelemetry = OpenTelemetryHolder.getOpenTelemetry()
-        OTelUtility.setSpanFactory(DefaultOTelSpanFactory())
-        try {
-            for (spanRate in listOf(0.0, 1.0)) {
-                val samplingAttributes = mutableListOf<Attributes>()
-                val endedSpans = mutableListOf<SpanData>()
-                val sampler = object : Sampler {
-                    override fun shouldSample(
-                        parentContext: Context, traceId: String, name: String,
-                        spanKind: SpanKind, attributes: Attributes, parentLinks: List<LinkData>
-                    ): SamplingResult {
-                        if (name != SpanName.ProcessPasskeyEndpointPolicy.name) return SamplingResult.drop()
-                        samplingAttributes.add(attributes)
-                        val rate = if (attributes.get(callerKey) == caller) 1.0 - spanRate else spanRate
-                        return Sampler.traceIdRatioBased(rate).shouldSample(
-                            parentContext, traceId, name, spanKind, attributes, parentLinks
-                        )
-                    }
-
-                    override fun getDescription() = "Caller-specific policy sampling"
-                }
-                val processor = mock(SpanProcessor::class.java)
-                `when`(processor.isEndRequired).thenReturn(true)
-                `when`(processor.shutdown()).thenReturn(CompletableResultCode.ofSuccess())
-                doAnswer {
-                    endedSpans.add(it.getArgument<ReadableSpan>(0).toSpanData())
-                    null
-                }.`when`(processor).onEnd(any(ReadableSpan::class.java))
-                SdkTracerProvider.builder().setSampler(sampler).addSpanProcessor(processor)
-                    .build().use { provider ->
-                        OpenTelemetryHolder.setOpenTelemetry(
-                            OpenTelemetrySdk.builder().setTracerProvider(provider).build()
-                        )
-                        dispatch("https://unlisted.example/common/credential", client = client)
-                    }
-                assertEquals(caller, samplingAttributes.single().get(callerKey))
-                assertEquals(if (spanRate == 0.0) 1 else 0, endedSpans.size)
-                if (endedSpans.isNotEmpty()) {
-                    val data = endedSpans.single()
-                    assertEquals(parent.spanId, data.parentSpanId)
-                    assertEquals("tenant-id", data.attributes.get(
-                        AttributeKey.stringKey(AttributeName.tenant_id.name)))
-                    assertEquals("request-cid", data.attributes.get(
-                        AttributeKey.stringKey(AttributeName.correlation_id.name)))
-                    assertEquals(StatusCode.ERROR, data.status.statusCode)
-                    val event = data.events.single()
-                    assertEquals("exception", event.name)
-                    assertEquals(ClientException::class.java.name, event.attributes.get(
-                        AttributeKey.stringKey("exception.type")))
-                    assertEquals(
-                        "Passkey endpoint policy rejected the challenge: " +
-                            "incoming=ALLOWED, submit=HOST_NOT_ALLOWED.",
-                        event.attributes.get(AttributeKey.stringKey("exception.message"))
-                    )
-                    assertEquals("BLOCK", data.attributes.get(
-                        AttributeKey.stringKey(AttributeName.passkey_endpoint_policy_action.name)))
-                    assertEquals("ALLOWED", data.attributes.get(
-                        AttributeKey.stringKey(AttributeName.passkey_incoming_endpoint_result.name)))
-                }
-            }
-        } finally {
-            OpenTelemetryHolder.setOpenTelemetry(previousTelemetry)
-        }
-        assertEquals(0, providerSelections)
-        assertFalse(webView.urlLoaded)
-    }
-
-    @Test
     fun shadowInvalidDestinationRetainsLegacyAssertion() {
         dispatch("https://unlisted.example/common/credential")
         assertEquals(1, providerSelections)
@@ -306,6 +200,14 @@ class PasskeyEndpointDispatchTest {
         assertFalse(webView.urlLoaded)
         verify(webView).stopLoading()
         verify(span).setAttribute(AttributeName.passkey_endpoint_policy_action.name, "BLOCK")
+        val exception = ArgumentCaptor.forClass(ClientException::class.java)
+        verify(span).recordException(exception.capture())
+        assertEquals(ClientException.PASSKEY_PROTOCOL_REQUEST_PARSING_ERROR, exception.value.errorCode)
+        assertEquals(
+            "Passkey endpoint policy rejected the challenge: " +
+                "incoming=ALLOWED, submit=HOST_NOT_ALLOWED.",
+            exception.value.message
+        )
         verify(span).setStatus(StatusCode.ERROR)
         verify(span).end()
         assertFalse(mockingDetails(callback).invocations.isEmpty())

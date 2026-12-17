@@ -827,17 +827,7 @@ public class AzureActiveDirectoryWebViewClient extends OAuth2WebViewClient {
     private void evaluatePasskeyEndpointPolicy(@NonNull final FidoChallenge challenge) throws ClientException {
         final boolean enforced = CommonFlightsManager.INSTANCE.getFlightsProvider()
                 .isFlightEnabled(CommonFlight.ENFORCE_PASSKEY_ENDPOINT_POLICY);
-        final Activity activity = getActivity();
-        final Context oTelContext = activity instanceof AuthorizationActivity
-                ? ((AuthorizationActivity) activity).getOtelContext() : null;
-        final String callingPackageName = oTelContext == null ? null
-                : BaggageExtension.fromContext(oTelContext)
-                        .getEntryValue(AttributeName.calling_package_name.name());
-        // App-specific sampling needs the caller attribute before the span is started.
-        final Span span = StringUtil.isNullOrEmpty(callingPackageName)
-                ? createSpanWithAttributesFromParent(SpanName.ProcessPasskeyEndpointPolicy.name())
-                : populateSpanAttributesFromParent(OTelUtility.createSpanFromParent(
-                        SpanName.ProcessPasskeyEndpointPolicy.name(), mSpanContext, callingPackageName));
+        final Span span = createSpanWithAttributesFromParent(SpanName.ProcessPasskeyEndpointPolicy.name());
         try {
             PasskeyEndpointPolicy.DEFAULT.evaluateAndRecord(
                     getCompletionCallback().getOriginalAuthorizationRequestUrl(),
@@ -2566,15 +2556,6 @@ public class AzureActiveDirectoryWebViewClient extends OAuth2WebViewClient {
      */
     private Span createSpanWithAttributesFromParent(@NonNull final String spanName) {
         final Span span = OTelUtility.createSpanFromParent(spanName, mSpanContext);
-        return populateSpanAttributesFromParent(span);
-    }
-
-    /**
-     * Adds parent metadata to an already-created span without changing its sampling decision.
-     * @param span span receiving tenant, caller, and correlation attributes.
-     * @return the supplied span.
-     */
-    private Span populateSpanAttributesFromParent(@NonNull final Span span) {
         if (mUtid != null) {
             span.setAttribute(AttributeName.tenant_id.name(), mUtid);
         }

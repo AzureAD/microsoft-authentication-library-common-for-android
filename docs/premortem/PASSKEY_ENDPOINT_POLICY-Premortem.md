@@ -35,6 +35,10 @@ absent or 443 port. Host matching ignores case. Submit paths are case-sensitive
 and are not decoded or normalized. Query parameters are ignored for endpoint
 matching but preserved when forwarding a response.
 
+Policy telemetry uses the shared WebView span-creation helper and span-wide
+sampling configuration. Caller metadata is attached after span creation for
+diagnostics; this policy does not supply it for caller-specific sampling.
+
 The two hosts do not need to match or belong to the same cloud, provided each
 passes its own checks. These checks do not validate the current WebView page,
 the relying party, or the relationship between the source and destination.
