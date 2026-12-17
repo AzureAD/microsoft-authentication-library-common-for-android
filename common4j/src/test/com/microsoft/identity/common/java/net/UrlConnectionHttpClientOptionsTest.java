@@ -46,15 +46,20 @@ import org.junit.Test;
 import org.mockito.InOrder;
 import org.mockito.Mockito;
 
+import java.io.BufferedReader;
 import java.io.ByteArrayInputStream;
 import java.io.IOException;
 import java.io.InputStream;
+import java.io.InputStreamReader;
 import java.io.OutputStream;
 import java.lang.reflect.Field;
 import java.lang.reflect.Modifier;
 import java.net.HttpRetryException;
 import java.net.HttpURLConnection;
+import java.net.InetAddress;
 import java.net.ProtocolException;
+import java.net.ServerSocket;
+import java.net.Socket;
 import java.net.SocketTimeoutException;
 import java.net.URL;
 import java.nio.charset.StandardCharsets;
@@ -67,6 +72,9 @@ import java.util.UUID;
 import java.util.concurrent.ConcurrentHashMap;
 import java.util.concurrent.CopyOnWriteArrayList;
 import java.util.concurrent.CountDownLatch;
+import java.util.concurrent.ExecutorService;
+import java.util.concurrent.Executors;
+import java.util.concurrent.Future;
 import java.util.concurrent.TimeUnit;
 
 import javax.net.ssl.HttpsURLConnection;
@@ -355,6 +363,43 @@ public class UrlConnectionHttpClientOptionsTest {
             Mockito.verify(connection, Mockito.never()).getInputStream();
             Mockito.verify(connection, Mockito.never()).getErrorStream();
             Mockito.verify(connection).disconnect();
+        }
+    }
+
+    @Test
+    public void skipResponseBody_returns404AndHeaderBeforeErrorBodyArrives() throws Exception {
+        final UrlConnectionHttpClient client = UrlConnectionHttpClient.builder()
+                .skipResponseBody(true).useFixedLengthStreamingMode(true).followRedirects(false)
+                .connectTimeoutMs(5000).readTimeoutMs(15000).build();
+        final ExecutorService worker = Executors.newSingleThreadExecutor();
+        try (ServerSocket server = new ServerSocket(0, 1, InetAddress.getByName("127.0.0.1"))) {
+            server.setSoTimeout(5000);
+            final URL endpoint = new URL("http", "127.0.0.1", server.getLocalPort(), "/method");
+            final Future<HttpResponse> pending = worker.submit(() ->
+                    client.delete(endpoint, Collections.emptyMap(), new byte[0]));
+            try (Socket socket = server.accept()) {
+                socket.setSoTimeout(5000);
+                final BufferedReader request = new BufferedReader(new InputStreamReader(
+                        socket.getInputStream(), StandardCharsets.US_ASCII));
+                assertEquals("DELETE /method HTTP/1.1", request.readLine());
+                String header;
+                do {
+                    header = request.readLine();
+                    assertTrue("Unexpected EOF in request headers", header != null);
+                } while (!header.isEmpty());
+                final OutputStream output = socket.getOutputStream();
+                output.write(("HTTP/1.1 404 Not Found\r\nContent-Length: 1\r\n"
+                        + "X-Result: absent\r\nConnection: close\r\n\r\n").getBytes(StandardCharsets.US_ASCII));
+                output.flush();
+
+                // Keep the promised byte and EOF unavailable until the client has returned.
+                final HttpResponse response = pending.get(5, TimeUnit.SECONDS);
+                assertEquals(404, response.getStatusCode());
+                assertEquals("absent", response.getHeaderValue("X-Result", 0));
+                assertEquals("", response.getBody());
+            }
+        } finally {
+            worker.shutdownNow();
         }
     }
 
