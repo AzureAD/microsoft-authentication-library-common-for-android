@@ -102,6 +102,9 @@ class PasskeyEndpointDispatchTest {
             }
         }))
         val provider = mock(IFlightsProvider::class.java)
+        `when`(provider.getIntValue(any(IFlightConfig::class.java))).thenAnswer {
+            it.getArgument<IFlightConfig>(0).defaultValue as Int
+        }
         `when`(provider.isFlightEnabled(any(IFlightConfig::class.java))).thenAnswer {
             when (val flight = it.getArgument<IFlightConfig>(0)) {
                 CommonFlight.ENABLE_PASSKEY_ENDPOINT_POLICY_OBSERVATION -> observed
