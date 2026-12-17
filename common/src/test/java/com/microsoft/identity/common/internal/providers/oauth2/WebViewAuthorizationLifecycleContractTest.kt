@@ -3,6 +3,7 @@
 package com.microsoft.identity.common.internal.providers.oauth2
 
 import android.content.Intent
+import android.net.Uri
 import android.os.Build
 import android.os.Bundle
 import android.view.LayoutInflater
@@ -10,13 +11,19 @@ import android.view.View
 import android.webkit.WebChromeClient
 import android.webkit.WebSettings
 import android.webkit.WebView
+import android.webkit.WebViewClient
 import android.widget.ProgressBar
 import androidx.fragment.app.FragmentActivity
 import com.microsoft.identity.common.R
 import com.microsoft.identity.common.adal.internal.AuthenticationConstants.AuthorizationIntentKey.*
 import com.microsoft.identity.common.internal.ui.webview.AzureActiveDirectoryWebViewClient
 import com.microsoft.identity.common.internal.ui.webview.OnPageLoadedCallback
+import com.microsoft.identity.common.internal.fido.FidoManagerFactory
+import com.microsoft.identity.common.internal.fido.IFidoManagerProvider
 import com.microsoft.identity.common.internal.ui.webview.switchbrowser.SwitchBrowserProtocolCoordinator
+import com.microsoft.identity.common.internal.ui.webview.switchbrowser.SwitchBrowserStatusCallback
+import com.microsoft.identity.common.java.constants.FidoConstants
+import com.microsoft.identity.common.java.exception.ClientException
 import com.microsoft.identity.common.java.flighting.CommonFlight
 import com.microsoft.identity.common.java.flighting.CommonFlightsManager
 import com.microsoft.identity.common.java.flighting.IFlightsManager
@@ -80,7 +87,7 @@ class WebViewAuthorizationLifecycleContractTest {
     @After
     fun tearDown() {
         WebViewAuthorizationFragment.clearSwitchBrowserBundle()
-        clients.close()
+        clients.closeOnDemand()
         CommonFlightsManager.resetFlightsManager()
         DiagnosticContext.INSTANCE.clear()
         host.pause().stop().destroy()
@@ -253,6 +260,70 @@ class WebViewAuthorizationLifecycleContractTest {
         verify(coordinator, times(1)).processSwitchBrowserResumeAsync(requestUrl, resume)
         assertNotNull(fragment.result!!.exception)
         assertTrue(fragment.finished)
+    }
+
+    @Test
+    fun restoredRequestStillBlocksAfterSwitchBrowserCompletionLoadsAnAllowedUrl() {
+        clients.close()
+        whenever(flights.isFlightEnabled(CommonFlight.ENABLE_PASSKEY_ENDPOINT_POLICY_OBSERVATION))
+            .thenReturn(true)
+        whenever(flights.isFlightEnabled(CommonFlight.ENFORCE_PASSKEY_ENDPOINT_POLICY))
+            .thenReturn(true)
+        val saved = Bundle()
+        fragment.onSaveInstanceState(saved)
+        val restored = spy(ResultCapturingFragment())
+        doReturn(activity).whenever(restored).activity
+        doReturn(activity).whenever(restored).context
+        doReturn(true).whenever(restored).isAdded
+        doNothing().whenever(restored).initializeAuthUxJavaScriptApi(any(), any(), anyOrNull())
+        restored.extractState(saved)
+
+        val provider = mock<IFidoManagerProvider>()
+        whenever(provider.getFidoManager(any())).thenThrow(
+            AssertionError("Rejected original must not reach passkey provider selection")
+        )
+        val originalBrokerCheck = FidoManagerFactory.isBrokerHosted
+        FidoManagerFactory.isBrokerHosted = { true }
+        assertTrue(FidoManagerFactory.setProvider(activity, provider))
+        try {
+            lateinit var completion: SwitchBrowserStatusCallback
+            Mockito.mockConstruction(SwitchBrowserProtocolCoordinator::class.java) { _, context ->
+                completion = context.arguments().filterIsInstance<SwitchBrowserStatusCallback>().single()
+            }.use {
+                restored.onCreateView(inflater, null, null)
+                val resumed = Uri.parse("https://login.microsoftonline.com/switchbrowser/resume")
+                val resumeHeaders = hashMapOf("Authorization" to "Bearer synthetic-code")
+
+                completion.onSwitchBrowserCompleted(resumed, resumeHeaders)
+
+                verify(webView).loadUrl(requestUrl, headers)
+                verify(webView).loadUrl(resumed.toString(), resumeHeaders)
+                val client = argumentCaptor<WebViewClient>()
+                verify(webView).setWebViewClient(client.capture())
+                val submit = "https://login.microsoftonline.com/common/credential"
+                val query = Uri.Builder()
+                    .appendQueryParameter("challenge", "synthetic-challenge")
+                    .appendQueryParameter("version", "1.0")
+                    .appendQueryParameter("submitUrl", submit)
+                    .appendQueryParameter("context", "synthetic-context")
+                    .appendQueryParameter("relyingPartyIdentifier", "login.microsoft.com")
+                    .build().encodedQuery
+                assertTrue(client.firstValue.shouldOverrideUrlLoading(
+                    webView, "${FidoConstants.PASSKEY_PROTOCOL_REDIRECT}?$query"
+                ))
+
+                val exception = requireNotNull(restored.result?.exception)
+                assertEquals(ClientException.PASSKEY_PROTOCOL_REQUEST_PARSING_ERROR, exception.errorCode)
+                assertTrue(exception.message.orEmpty().contains("incoming=HOST_NOT_ALLOWED"))
+                assertTrue(restored.finished)
+                verify(provider, never()).getFidoManager(any())
+                verify(webView, never()).loadUrl(eq(submit), any())
+                verify(webView).stopLoading()
+            }
+        } finally {
+            FidoManagerFactory.setProvider(activity, null)
+            FidoManagerFactory.isBrokerHosted = originalBrokerCheck
+        }
     }
 
     @Test

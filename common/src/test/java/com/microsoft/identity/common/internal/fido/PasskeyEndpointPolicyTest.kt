@@ -24,6 +24,7 @@
 package com.microsoft.identity.common.internal.fido
 
 import android.net.Uri
+import com.microsoft.identity.common.BuildConfig
 import com.microsoft.identity.common.java.exception.ClientException
 import com.microsoft.identity.common.java.opentelemetry.AttributeName
 import com.microsoft.identity.common.logging.Logger
@@ -127,6 +128,70 @@ class PasskeyEndpointPolicyTest {
                 challenge("https://$host/common/credential?passKeyAuth=test"), span, true
             )
             verify(span).setAttribute(AttributeName.passkey_endpoint_policy_action.name, "ALLOW")
+        }
+    }
+
+    @Test
+    fun ppeIncomingHostIsAllowedOnlyInDebugBuilds() {
+        listOf(
+            PasskeyEndpointPolicy.createDefaultPolicy(false) to false,
+            PasskeyEndpointPolicy.createDefaultPolicy(true) to true,
+            PasskeyEndpointPolicy.DEFAULT to BuildConfig.DEBUG
+        ).forEach { (policy, isDebug) ->
+            val span = mock(Span::class.java)
+            val evaluate = {
+                policy.evaluateAndRecord(
+                    "https://LOGIN.WINDOWS-PPE.NET:443/common/oauth2/v2.0/authorize",
+                    challenge("https://login.microsoftonline.com/common/credential"),
+                    span, true
+                )
+            }
+            if (isDebug) evaluate() else assertThrows(ClientException::class.java) { evaluate() }
+            verify(span).setAttribute(
+                AttributeName.passkey_incoming_endpoint_result.name,
+                if (isDebug) "ALLOWED" else "HOST_NOT_ALLOWED"
+            )
+            verify(span).setAttribute(AttributeName.passkey_submit_endpoint_result.name, "ALLOWED")
+            verify(span).setAttribute(
+                AttributeName.passkey_endpoint_policy_action.name, if (isDebug) "ALLOW" else "BLOCK"
+            )
+        }
+    }
+
+    @Test
+    fun ppeResponseEndpointIsRejectedInDebugAndReleaseBuilds() {
+        listOf(false, true).forEach { isDebug ->
+            val span = mock(Span::class.java)
+            assertThrows(ClientException::class.java) {
+                PasskeyEndpointPolicy.createDefaultPolicy(isDebug).evaluateAndRecord(
+                    "https://login.microsoftonline.com/authorize",
+                    challenge("https://login.windows-ppe.net/common/credential"), span, true
+                )
+            }
+            verify(span).setAttribute(AttributeName.passkey_incoming_endpoint_result.name, "ALLOWED")
+            verify(span).setAttribute(AttributeName.passkey_submit_endpoint_result.name, "HOST_NOT_ALLOWED")
+            verify(span).setAttribute(AttributeName.passkey_endpoint_policy_action.name, "BLOCK")
+        }
+    }
+
+    @Test
+    fun debugPpeIncomingHostRetainsStructuralAndExactHostChecks() {
+        val debugPolicy = PasskeyEndpointPolicy.createDefaultPolicy(true)
+        mapOf(
+            "http://login.windows-ppe.net/authorize" to "NOT_HTTPS",
+            "https://login.windows-ppe.net.evil.example/authorize" to "HOST_NOT_ALLOWED",
+            "https://sub.login.windows-ppe.net/authorize" to "HOST_NOT_ALLOWED",
+            "https://user@login.windows-ppe.net/authorize" to "USER_INFO",
+            "https://login.windows-ppe.net:8443/authorize" to "PORT_NOT_ALLOWED"
+        ).forEach { (url, result) ->
+            val span = mock(Span::class.java)
+            assertThrows(ClientException::class.java) {
+                debugPolicy.evaluateAndRecord(
+                    url, challenge("https://login.microsoftonline.com/common/credential"), span, true
+                )
+            }
+            verify(span).setAttribute(AttributeName.passkey_incoming_endpoint_result.name, result)
+            verify(span).setAttribute(AttributeName.passkey_endpoint_policy_action.name, "BLOCK")
         }
     }
 

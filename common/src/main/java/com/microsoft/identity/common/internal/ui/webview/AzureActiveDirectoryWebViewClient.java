@@ -811,8 +811,10 @@ public class AzureActiveDirectoryWebViewClient extends OAuth2WebViewClient {
 
 
     /**
-     * Evaluates the request URL and challenge submit endpoint before passkey provider selection,
-     * recording the policy results in a dedicated span.
+     * Evaluates the original authorization-request URL and challenge submit endpoint before
+     * passkey provider selection, recording the policy results in a dedicated span.
+     * The request-owned callback supplies the original URL independently of mutable navigation
+     * state, including switch-browser continuations.
      * <p>
      * The caller gates this method on {@link CommonFlight#ENABLE_PASSKEY_ENDPOINT_POLICY_OBSERVATION}.
      * When {@link CommonFlight#ENFORCE_PASSKEY_ENDPOINT_POLICY} is disabled, policy mismatches are
@@ -837,9 +839,12 @@ public class AzureActiveDirectoryWebViewClient extends OAuth2WebViewClient {
                 : populateSpanAttributesFromParent(OTelUtility.createSpanFromParent(
                         SpanName.ProcessPasskeyEndpointPolicy.name(), mSpanContext, callingPackageName));
         try {
-            PasskeyEndpointPolicy.DEFAULT.evaluateAndRecord(mRequestUrl, challenge, span, enforced);
+            PasskeyEndpointPolicy.DEFAULT.evaluateAndRecord(
+                    getCompletionCallback().getOriginalAuthorizationRequestUrl(),
+                    challenge, span, enforced);
             span.setStatus(StatusCode.OK);
         } catch (final ClientException exception) {
+            span.recordException(exception);
             span.setStatus(StatusCode.ERROR);
             throw exception;
         } finally {

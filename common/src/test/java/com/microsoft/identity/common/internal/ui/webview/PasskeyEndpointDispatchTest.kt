@@ -36,6 +36,7 @@ import com.microsoft.identity.common.internal.fido.TestFidoManager
 import com.microsoft.identity.common.internal.providers.oauth2.AuthorizationActivity
 import com.microsoft.identity.common.internal.ui.webview.switchbrowser.SwitchBrowserProtocolCoordinator
 import com.microsoft.identity.common.java.constants.FidoConstants
+import com.microsoft.identity.common.java.exception.ClientException
 import com.microsoft.identity.common.java.flighting.CommonFlight
 import com.microsoft.identity.common.java.flighting.CommonFlightsManager
 import com.microsoft.identity.common.java.flighting.IFlightConfig
@@ -87,6 +88,8 @@ class PasskeyEndpointDispatchTest {
     private val originalBrokerCheck = FidoManagerFactory.isBrokerHosted
     private lateinit var activity: Activity
     private lateinit var webView: ExtendedTestWebView
+    private lateinit var client: AzureActiveDirectoryWebViewClient
+    private val originalRequestUrl = "https://login.windows.net/tenant/authorize"
     private var observed = true
     private var enforced = false
     private var policySpans = 0
@@ -137,6 +140,12 @@ class PasskeyEndpointDispatchTest {
             override fun createSpanFromParent(name: String, parentSpanContext: SpanContext?, callingPackageName: String) =
                 createSpan(name)
         })
+        `when`(callback.originalAuthorizationRequestUrl).thenReturn(originalRequestUrl)
+        client = AzureActiveDirectoryWebViewClient(
+            activity, callback, mock(OnPageLoadedCallback::class.java), "app://callback",
+            mock(SwitchBrowserProtocolCoordinator::class.java), null, false
+        )
+        client.setRequestUrl(originalRequestUrl)
     }
 
     @After
@@ -154,11 +163,7 @@ class PasskeyEndpointDispatchTest {
         modern: Boolean = false,
         mainFrame: Boolean = true,
         challengeValue: String = "sample-challenge",
-        requestUrl: String = "https://login.windows.net/tenant/authorize",
-        client: AzureActiveDirectoryWebViewClient = AzureActiveDirectoryWebViewClient(
-            activity, callback, mock(OnPageLoadedCallback::class.java), "app://callback",
-            mock(SwitchBrowserProtocolCoordinator::class.java), null, false
-        )
+        client: AzureActiveDirectoryWebViewClient = this.client
     ) {
         val query = Uri.Builder()
             .appendQueryParameter("challenge", challengeValue)
@@ -168,7 +173,6 @@ class PasskeyEndpointDispatchTest {
             .appendQueryParameter("context", "sample-context sample-flow-token")
             .build().encodedQuery
         val url = "${FidoConstants.PASSKEY_PROTOCOL_REDIRECT}?$query"
-        client.setRequestUrl(requestUrl)
         if (modern) {
             val request = mock(WebResourceRequest::class.java)
             `when`(request.url).thenReturn(Uri.parse(url))
@@ -200,6 +204,7 @@ class PasskeyEndpointDispatchTest {
             mock(SwitchBrowserProtocolCoordinator::class.java), "tenant-id",
             false, false, null, "request-cid"
         )
+        client.setRequestUrl(originalRequestUrl)
         val previousTelemetry = OpenTelemetryHolder.getOpenTelemetry()
         OTelUtility.setSpanFactory(DefaultOTelSpanFactory())
         try {
@@ -245,8 +250,19 @@ class PasskeyEndpointDispatchTest {
                     assertEquals("request-cid", data.attributes.get(
                         AttributeKey.stringKey(AttributeName.correlation_id.name)))
                     assertEquals(StatusCode.ERROR, data.status.statusCode)
+                    val event = data.events.single()
+                    assertEquals("exception", event.name)
+                    assertEquals(ClientException::class.java.name, event.attributes.get(
+                        AttributeKey.stringKey("exception.type")))
+                    assertEquals(
+                        "Passkey endpoint policy rejected the challenge: " +
+                            "incoming=ALLOWED, submit=HOST_NOT_ALLOWED.",
+                        event.attributes.get(AttributeKey.stringKey("exception.message"))
+                    )
                     assertEquals("BLOCK", data.attributes.get(
                         AttributeKey.stringKey(AttributeName.passkey_endpoint_policy_action.name)))
+                    assertEquals("ALLOWED", data.attributes.get(
+                        AttributeKey.stringKey(AttributeName.passkey_incoming_endpoint_result.name)))
                 }
             }
         } finally {
@@ -265,8 +281,10 @@ class PasskeyEndpointDispatchTest {
         verify(webView).loadUrl("https://unlisted.example/common/credential", headers)
         verify(span).setAttribute(AttributeName.passkey_endpoint_policy_action.name, "WOULD_REJECT")
         verify(span).setStatus(StatusCode.OK)
+        verify(span, never()).recordException(any(Throwable::class.java))
         verify(span).end()
-        verifyNoInteractions(callback)
+        verify(callback).getOriginalAuthorizationRequestUrl()
+        verifyNoMoreInteractions(callback)
     }
 
     @Test
@@ -303,6 +321,7 @@ class PasskeyEndpointDispatchTest {
         val headers = requireNotNull(webView.headers)
         verify(webView).loadUrl(destination, headers)
         verify(span).setAttribute(AttributeName.passkey_endpoint_policy_enforced.name, true)
+        verify(span, never()).recordException(any(Throwable::class.java))
     }
 
     @Test
@@ -377,10 +396,91 @@ class PasskeyEndpointDispatchTest {
     fun originalRequestNotCurrentWebViewDeterminesIncomingHost() {
         enforced = true
         doReturn("https://login.microsoftonline.com/authorize").`when`(webView).getUrl()
-        dispatch(requestUrl = "https://unlisted.example/authorize")
+        val original = "https://unlisted.example/authorize"
+        `when`(callback.originalAuthorizationRequestUrl).thenReturn(original)
+        client.setRequestUrl(original)
+        dispatch()
         assertEquals(0, providerSelections)
         assertFalse(webView.urlLoaded)
         verify(span).setAttribute(AttributeName.passkey_incoming_endpoint_result.name, "HOST_NOT_ALLOWED")
+    }
+
+    @Test
+    fun allowedContinuationCannotReplaceRejectedOriginalRequest() {
+        enforced = true
+        val original = "https://unlisted.example/authorize"
+        `when`(callback.originalAuthorizationRequestUrl).thenReturn(original)
+        client.setRequestUrl(original)
+        client.setRequestUrl("https://login.microsoftonline.com/switchbrowser/resume")
+
+        dispatch(modern = true)
+
+        assertEquals(0, providerSelections)
+        assertFalse(webView.urlLoaded)
+        verify(webView).stopLoading()
+        verify(span).setAttribute(AttributeName.passkey_incoming_endpoint_result.name, "HOST_NOT_ALLOWED")
+        verify(span).setAttribute(AttributeName.passkey_endpoint_policy_action.name, "BLOCK")
+    }
+
+    @Test
+    fun repeatedContinuationsDoNotReplaceAllowedOriginalRequest() {
+        enforced = true
+        client.setRequestUrl("https://unlisted.example/first-resume")
+        client.setRequestUrl("https://another-unlisted.example/second-resume")
+
+        dispatch()
+
+        assertEquals(1, providerSelections)
+        assertTrue(webView.isRegularAssertion())
+        verify(span).setAttribute(AttributeName.passkey_incoming_endpoint_result.name, "ALLOWED")
+        verify(span).setAttribute(AttributeName.passkey_endpoint_policy_action.name, "ALLOW")
+    }
+
+    @Test
+    fun shadowRejectedOriginalRecordsMismatchWithoutBlockingContinuation() {
+        `when`(callback.originalAuthorizationRequestUrl).thenReturn("https://unlisted.example/authorize")
+        client.setRequestUrl("https://login.microsoftonline.com/switchbrowser/resume")
+
+        dispatch()
+
+        assertEquals(1, providerSelections)
+        assertTrue(webView.isRegularAssertion())
+        verify(span).setAttribute(AttributeName.passkey_incoming_endpoint_result.name, "HOST_NOT_ALLOWED")
+        verify(span).setAttribute(AttributeName.passkey_endpoint_policy_action.name, "WOULD_REJECT")
+    }
+
+    @Test
+    fun missingOriginalDoesNotFallBackToAllowedNavigation() {
+        enforced = true
+        doCallRealMethod().`when`(callback).getOriginalAuthorizationRequestUrl()
+        client.setRequestUrl("https://login.microsoftonline.com/switchbrowser/resume")
+
+        dispatch()
+
+        assertEquals(0, providerSelections)
+        assertFalse(webView.urlLoaded)
+        verify(span).setAttribute(AttributeName.passkey_incoming_endpoint_result.name, "MISSING")
+        verify(span).setAttribute(AttributeName.passkey_endpoint_policy_action.name, "BLOCK")
+    }
+
+    @Test
+    fun observationEnabledAfterClientCreationReadsOriginalRequest() {
+        observed = false
+        enforced = true
+        val client = AzureActiveDirectoryWebViewClient(
+            activity, callback, mock(OnPageLoadedCallback::class.java), "app://callback",
+            mock(SwitchBrowserProtocolCoordinator::class.java), null, false
+        )
+        client.setRequestUrl("https://unlisted.example/resume")
+        verifyNoInteractions(callback)
+        observed = true
+
+        dispatch(client = client)
+
+        assertEquals(1, providerSelections)
+        assertTrue(webView.isRegularAssertion())
+        verify(callback).getOriginalAuthorizationRequestUrl()
+        verify(span).setAttribute(AttributeName.passkey_incoming_endpoint_result.name, "ALLOWED")
     }
 
     @Test

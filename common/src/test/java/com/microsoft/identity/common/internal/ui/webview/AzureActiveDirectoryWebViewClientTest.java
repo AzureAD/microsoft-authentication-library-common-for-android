@@ -335,6 +335,11 @@ public class AzureActiveDirectoryWebViewClientTest {
                 mActivity,
                 new IAuthorizationCompletionCallback() {
                     @Override
+                    public String getOriginalAuthorizationRequestUrl() {
+                        return TEST_PUBLIC_CLOUD_REDIRECT_URL;
+                    }
+
+                    @Override
                     public void onChallengeResponseReceived(@NonNull RawAuthorizationResult response) {
 
                     }

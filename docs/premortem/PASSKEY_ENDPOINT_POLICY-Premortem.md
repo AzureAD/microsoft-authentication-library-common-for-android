@@ -40,6 +40,22 @@ passes its own checks. These checks do not validate the current WebView page,
 the relying party, or the relationship between the source and destination.
 Passkey registration policies are unchanged.
 
+Debug Common builds additionally allow `login.windows-ppe.net` as an incoming
+authorization host. Release incoming-host inventories are unchanged. PPE is not
+an allowed response host in either build: its native passkey submit endpoint has
+not been confirmed. A debug PPE request must still use an existing approved
+response endpoint; this is not full PPE native passkey authentication support.
+
+The original URL is read lazily from
+`IAuthorizationCompletionCallback.getOriginalAuthorizationRequestUrl()`.
+`WebViewAuthorizationFragment` supplies its existing request-owned, saved/restored
+authorization URL, not the mutable navigation URL used for switch-browser
+continuations. Custom WebView hosts must supply the same context; the compatible
+default callback returns null, which records `MISSING` and blocks when enforcement
+is enabled. There is no fallback to the current navigation. Observation OFF does
+not invoke this getter or capture additional URL state, so enabling observation
+later in the request still reads the original URL.
+
 The effective flight settings determine the behavior:
 
 - Observation ON, enforcement OFF (shadow mode): Record the verdicts, including

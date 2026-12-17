@@ -23,6 +23,7 @@
 
 package com.microsoft.identity.common.internal.fido
 
+import com.microsoft.identity.common.BuildConfig
 import com.microsoft.identity.common.java.exception.ClientException
 import com.microsoft.identity.common.java.opentelemetry.AttributeName
 import com.microsoft.identity.common.java.providers.microsoft.azureactivedirectory.AzureActiveDirectory
@@ -126,18 +127,26 @@ class PasskeyEndpointPolicy(
         /** At least one endpoint failed policy evaluation and enforcement will reject the challenge. */
         private const val ACTION_BLOCK = "BLOCK"
 
-        /** Supported native authentication endpoints, excluding registration-bridge hosts. */
+        /**
+         * Supported native authentication endpoints, excluding registration-bridge hosts.
+         * Debug builds additionally accept PPE as an incoming host, not as a response endpoint.
+         */
         @JvmField
-        val DEFAULT = PasskeyEndpointPolicy(
-            incomingHosts = setOf(
-                "login.microsoftonline.com", "login.windows.net", "login.microsoft.com",
-                "loginex.microsoftonline.com", "login.chinacloudapi.cn",
-                "login.partner.microsoftonline.cn", "loginex.partner.microsoftonline.cn",
-                "login.microsoftonline.us", "login-us.microsoftonline.com",
-                "login.microsoftonline.eaglex.ic.gov", "login.microsoftonline.microsoft.scloud",
-                "login.sovcloud-identity.fr", "login.sovcloud-identity.de",
-                "login.sovcloud-identity.sg"
-            ),
+        val DEFAULT = createDefaultPolicy(BuildConfig.DEBUG)
+
+        internal fun createDefaultPolicy(isDebug: Boolean) = PasskeyEndpointPolicy(
+            incomingHosts = buildSet {
+                addAll(setOf(
+                    "login.microsoftonline.com", "login.windows.net", "login.microsoft.com",
+                    "loginex.microsoftonline.com", "login.chinacloudapi.cn",
+                    "login.partner.microsoftonline.cn", "loginex.partner.microsoftonline.cn",
+                    "login.microsoftonline.us", "login-us.microsoftonline.com",
+                    "login.microsoftonline.eaglex.ic.gov", "login.microsoftonline.microsoft.scloud",
+                    "login.sovcloud-identity.fr", "login.sovcloud-identity.de",
+                    "login.sovcloud-identity.sg"
+                ))
+                if (isDebug) add("login.windows-ppe.net")
+            },
             responseEndpoints = setOf(
                 "https://login.microsoftonline.com$CREDENTIAL_PATH",
                 "https://login.chinacloudapi.cn$CREDENTIAL_PATH",
