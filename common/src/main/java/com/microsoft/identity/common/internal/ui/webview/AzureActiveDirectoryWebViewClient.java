@@ -29,6 +29,7 @@ import com.microsoft.identity.common.internal.ui.webview.authux.AuthUxMeasuremen
 import com.microsoft.identity.common.internal.ui.webview.authux.AuthUxMeasurementObserver.Value;
 import com.microsoft.identity.common.internal.ui.webview.authux.AuthUxMeasurementObserver.BridgeCounter;
 
+import android.annotation.SuppressLint;
 import android.annotation.TargetApi;
 import android.app.Activity;
 import android.app.PendingIntent;
@@ -41,6 +42,7 @@ import android.net.Uri;
 import android.net.http.SslError;
 import android.os.Build;
 import android.os.Handler;
+import android.os.Looper;
 import android.webkit.ClientCertRequest;
 import android.webkit.SslErrorHandler;
 import android.webkit.WebResourceRequest;
@@ -49,6 +51,8 @@ import android.webkit.WebView;
 
 import androidx.annotation.NonNull;
 import androidx.annotation.Nullable;
+import androidx.annotation.AnyThread;
+import androidx.annotation.MainThread;
 import androidx.annotation.RequiresApi;
 import androidx.annotation.VisibleForTesting;
 import androidx.lifecycle.ViewTreeLifecycleOwner;
@@ -209,9 +213,9 @@ public class AzureActiveDirectoryWebViewClient extends OAuth2WebViewClient {
 
     /** Handles compliance remediation for the active authorization request. */
     @Nullable
-    private ComplianceRemediationHandler mComplianceRemediationHandler;
+    private volatile ComplianceRemediationHandler mComplianceRemediationHandler;
     private boolean mComplianceRemediationRequestClosed;
-    private ComplianceRemediationTelemetry mComplianceRemediationTelemetry;
+    private volatile ComplianceRemediationTelemetry mComplianceRemediationTelemetry;
 
     /**
      * The most recent {@code https} main-frame URL observed by this WebView, used as the trusted
@@ -684,9 +688,61 @@ public class AzureActiveDirectoryWebViewClient extends OAuth2WebViewClient {
         mComplianceRemediationHandler = handler;
     }
 
-    /** Shares the authorization request's lazy observation with its optional handoff handler. */
+    /** Initializes one lazy observation, also shared with the optional native handoff handler. */
+    @MainThread
+    @NonNull
+    public ComplianceRemediationTelemetry initializeComplianceRemediationTelemetry() {
+        if (mComplianceRemediationTelemetry == null) {
+            mComplianceRemediationTelemetry = new ComplianceRemediationTelemetry(
+                    getActivity(), mCorrelationId, mUtid);
+        }
+        return mComplianceRemediationTelemetry;
+    }
+
+    @VisibleForTesting
     public void setComplianceRemediationTelemetry(@NonNull final ComplianceRemediationTelemetry telemetry) {
         mComplianceRemediationTelemetry = telemetry;
+    }
+
+    /**
+     * Revokes remediation ownership immediately, then finalizes and detaches it on main.
+     * The closed observation is retained so late navigation cannot start another span.
+     */
+    @AnyThread
+    @SuppressLint("WrongThread") // The main-looper check guards synchronous finalization.
+    public void closeComplianceRemediation(@NonNull final String reason) {
+        final String methodTag = TAG + ":closeComplianceRemediation";
+        final ComplianceRemediationTelemetry telemetry = mComplianceRemediationTelemetry;
+        final ComplianceRemediationHandler handler = mComplianceRemediationHandler;
+        if (telemetry == null && handler == null) {
+            return;
+        }
+        if (telemetry != null) {
+            telemetry.invalidate();
+        }
+        if (handler != null) {
+            handler.invalidate(reason);
+        }
+        if (Looper.myLooper() != Looper.getMainLooper()) {
+            if (!new Handler(Looper.getMainLooper()).post(this::finishComplianceRemediation)) {
+                Logger.error(methodTag, "Cannot dispatch compliance remediation cleanup to the main thread.", null);
+            }
+            return;
+        }
+        finishComplianceRemediation();
+    }
+
+    @MainThread
+    private void finishComplianceRemediation() {
+        final ComplianceRemediationTelemetry telemetry = mComplianceRemediationTelemetry;
+        final ComplianceRemediationHandler handler = mComplianceRemediationHandler;
+        if (handler != null) {
+            handler.finishTelemetry();
+            setComplianceRemediationHandler(null);
+        }
+        if (telemetry != null) {
+            telemetry.finish();
+        }
     }
 
     /**

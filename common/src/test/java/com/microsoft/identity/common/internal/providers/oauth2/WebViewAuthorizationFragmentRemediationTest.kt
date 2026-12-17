@@ -30,6 +30,7 @@ import androidx.activity.result.ActivityResultLauncher
 import com.microsoft.identity.common.internal.ui.webview.AzureActiveDirectoryWebViewClient
 import com.microsoft.identity.common.internal.ui.webview.ComplianceRemediationHandler
 import com.microsoft.identity.common.internal.ui.webview.ComplianceRemediationTelemetry
+import com.microsoft.identity.common.internal.ui.webview.switchbrowser.SwitchBrowserProtocolCoordinator
 import com.microsoft.identity.common.java.AuthenticationConstants.LocalBroadcasterAliases.RETURN_AUTHORIZATION_REQUEST_RESULT
 import com.microsoft.identity.common.java.opentelemetry.DefaultOTelSpanFactory
 import com.microsoft.identity.common.java.opentelemetry.IOTelSpanFactory
@@ -44,6 +45,7 @@ import org.junit.runner.RunWith
 import org.mockito.Mockito.timeout
 import org.mockito.kotlin.*
 import org.robolectric.RobolectricTestRunner
+import org.robolectric.Robolectric
 import org.robolectric.Shadows.shadowOf
 import org.robolectric.annotation.Config
 import org.robolectric.annotation.LooperMode
@@ -57,12 +59,19 @@ class WebViewAuthorizationFragmentRemediationTest {
     private val fragment = CancellationCapturingFragment()
     private val handler = mock<ComplianceRemediationHandler>()
     private val launcher = mock<ActivityResultLauncher<Intent>>()
-    private val client = mock<AzureActiveDirectoryWebViewClient>()
+    private val client = spy(AzureActiveDirectoryWebViewClient(
+        Robolectric.buildActivity(Activity::class.java).get(), mock(), {},
+        "msauth://synthetic.app/redirect", mock<SwitchBrowserProtocolCoordinator>(), null, false))
+
+    init {
+        setField("mAADWebViewClient", client)
+    }
 
     private fun attachHandoff() {
         setField("mComplianceRemediationHandler", handler)
         setField("mComplianceRemediationLauncher", launcher)
-        setField("mAADWebViewClient", client)
+        client.setComplianceRemediationHandler(handler)
+        clearInvocations(client)
     }
 
     private fun setField(name: String, value: Any?) {
@@ -88,7 +97,8 @@ class WebViewAuthorizationFragmentRemediationTest {
     fun propertyBagConstructionDoesNotReleaseRemediationResources() {
         attachHandoff()
         val telemetry = mock<ComplianceRemediationTelemetry>()
-        setField("mComplianceRemediationTelemetry", telemetry)
+        client.setComplianceRemediationTelemetry(telemetry)
+        clearInvocations(client)
         val result = RawAuthorizationResult.fromResultCode(RawAuthorizationResult.ResultCode.CANCELLED)
 
         assertNotNull(fragment.propertyBagFromAuthorizationResult(result))
@@ -125,8 +135,7 @@ class WebViewAuthorizationFragmentRemediationTest {
         whenever(factory.createSpanFromParent(any(), anyOrNull(), any())).thenReturn(span)
         OTelUtility.setSpanFactory(factory)
         try {
-            val telemetry = ComplianceRemediationTelemetry(mock<Activity>(), null, null)
-            setField("mComplianceRemediationTelemetry", telemetry)
+            val telemetry = client.initializeComplianceRemediationTelemetry()
             telemetry.recordNavigation(false, false, "browser_compliance")
             verify(span, never()).end()
 
@@ -146,7 +155,7 @@ class WebViewAuthorizationFragmentRemediationTest {
     @Test
     fun backgroundCompletionInvalidatesDisabledObservationBeforeMainThreadFinalization() {
         val telemetry = mock<ComplianceRemediationTelemetry>()
-        setField("mComplianceRemediationTelemetry", telemetry)
+        client.setComplianceRemediationTelemetry(telemetry)
         val executor = Executors.newSingleThreadExecutor()
         try {
             executor.submit {

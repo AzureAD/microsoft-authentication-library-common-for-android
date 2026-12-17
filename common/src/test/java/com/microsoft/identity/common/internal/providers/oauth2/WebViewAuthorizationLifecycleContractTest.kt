@@ -28,6 +28,7 @@ import com.microsoft.identity.common.internal.broker.BrokerValidator
 import com.microsoft.identity.common.internal.broker.PackageHelper
 import com.microsoft.identity.common.internal.ui.webview.AzureActiveDirectoryWebViewClient
 import com.microsoft.identity.common.internal.ui.webview.ComplianceRemediationHandler
+import com.microsoft.identity.common.internal.ui.webview.ComplianceRemediationTelemetry
 import com.microsoft.identity.common.internal.ui.webview.OnPageLoadedCallback
 import com.microsoft.identity.common.internal.ui.webview.ProcessUtil
 import com.microsoft.identity.common.internal.ui.webview.switchbrowser.SwitchBrowserProtocolCoordinator
@@ -77,8 +78,10 @@ class WebViewAuthorizationLifecycleContractTest {
         val manager = mock<IFlightsManager>()
         whenever(manager.getFlightsProvider(any())).thenReturn(flights)
         CommonFlightsManager.initializeCommonFlightsManager(manager)
-        clients = Mockito.mockConstruction(AzureActiveDirectoryWebViewClient::class.java) { _, context ->
+        clients = Mockito.mockConstruction(AzureActiveDirectoryWebViewClient::class.java) { client, context ->
             pageLoaded = context.arguments()[2] as OnPageLoadedCallback
+            whenever(client.initializeComplianceRemediationTelemetry()).thenReturn(
+                ComplianceRemediationTelemetry(activity, null, null))
         }
         doReturn(activity).whenever(fragment).activity
         doReturn(activity).whenever(fragment).context
@@ -124,11 +127,30 @@ class WebViewAuthorizationLifecycleContractTest {
                 val attached = attachFragmentWithoutView()
                 attached.onCreateView(inflater, null, null)
                 verify(clients.constructed().single(), never()).setComplianceRemediationHandler(anyOrNull())
-                verify(clients.constructed().single()).setComplianceRemediationTelemetry(any())
+                verify(clients.constructed().single()).initializeComplianceRemediationTelemetry()
                 verifyNoInteractions(telemetry)
             }
         } finally {
             OTelUtility.setSpanFactory(DefaultOTelSpanFactory())
+        }
+    }
+
+    @Test
+    fun recreatedBrokerViewClosesReplacementObservationBeforeLoadingAuthorization() {
+        Mockito.mockStatic(ProcessUtil::class.java).use { process ->
+            process.`when`<Boolean> { ProcessUtil.isRunningOnAuthService(activity) }.thenReturn(true)
+            val attached = attachFragmentWithoutView()
+            attached.onCreateView(inflater, null, null)
+            attached.onDestroyView()
+
+            attached.onCreateView(inflater, null, null)
+
+            val replacement = clients.constructed().last()
+            inOrder(replacement) {
+                verify(replacement).initializeComplianceRemediationTelemetry()
+                verify(replacement).closeComplianceRemediation("authorization_closed")
+                verify(replacement).setRequestUrl(requestUrl)
+            }
         }
     }
 
@@ -141,7 +163,7 @@ class WebViewAuthorizationLifecycleContractTest {
             attached.onCreateView(inflater, null, null)
             verify(clients.constructed().single()).setComplianceRemediationHandler(any())
             attached.onDestroyView()
-            verify(clients.constructed().single()).setComplianceRemediationHandler(null)
+            verify(clients.constructed().single()).closeComplianceRemediation("view_destroyed")
         }
     }
 
@@ -159,6 +181,7 @@ class WebViewAuthorizationLifecycleContractTest {
         Mockito.mockStatic(ProcessUtil::class.java).use { process ->
             process.`when`<Boolean> { ProcessUtil.isRunningOnAuthService(activity) }.thenReturn(true)
             val attached = attachFragmentWithoutView()
+            attached.onCreateView(inflater, null, null)
             val handoff = mock<ComplianceRemediationHandler>()
             WebViewAuthorizationFragment::class.java.getDeclaredField("mComplianceRemediationHandler").apply {
                 isAccessible = true
@@ -182,8 +205,7 @@ class WebViewAuthorizationLifecycleContractTest {
             launcher.launch(Intent("synthetic.COMPLIANCE_REMEDIATION"))
             val pendingRequest = shadowOf(activity).nextStartedActivityForResult
             attached.onDestroyView()
-            verify(handoff).invalidate("view_destroyed")
-            verify(handoff).finishTelemetry()
+            verify(clients.constructed().single()).closeComplianceRemediation("view_destroyed")
             Mockito.clearInvocations(handoff)
 
             activity.activityResultRegistry.dispatchResult(

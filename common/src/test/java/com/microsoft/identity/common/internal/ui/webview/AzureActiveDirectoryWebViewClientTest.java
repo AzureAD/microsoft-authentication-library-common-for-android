@@ -789,13 +789,14 @@ public class AzureActiveDirectoryWebViewClientTest {
                 buildClientWithRedirectUri(callback, TEST_REDIRECT_URI));
         Mockito.doNothing().when(client).processWebsiteRequest(any(), anyString());
         final ComplianceRemediationTelemetry observation =
-                new ComplianceRemediationTelemetry(mActivity, null, "homeTenantId");
-        client.setComplianceRemediationTelemetry(observation);
+                client.initializeComplianceRemediationTelemetry();
         final CapturingSpanFactory telemetry = new CapturingSpanFactory(SpanName.ComplianceRemediation.name());
         OTelUtility.setSpanFactory(telemetry);
         final ComplianceRemediationHandler handler = Mockito.mock(ComplianceRemediationHandler.class);
         when(handler.tryLaunch()).thenReturn(true);
-        client.setComplianceRemediationHandler(handler);
+        if (enabled) {
+            client.setComplianceRemediationHandler(handler);
+        }
         final String website = "browser://portal.manage.microsoft.com/?portalAction=Compliance";
         for (final String url : Arrays.asList(website, "msauth://compliance?intuneRedirectUrl="
                 + Uri.encode("https://portal.manage.microsoft.com/?portalAction=Compliance"))) {
@@ -824,8 +825,6 @@ public class AzureActiveDirectoryWebViewClientTest {
             assertEquals("homeTenantId", span.attribute(AttributeName.tenant_id.name()));
             assertEquals(0, span.mEndCount);
         }
-        observation.finish();
-        assertEquals(1, telemetry.captured().mEndCount);
         if (enabled) {
             Mockito.verify(handler, Mockito.times(msauthEnabled ? 2 : 1)).tryLaunch();
             Mockito.verify(client, never()).processWebsiteRequest(any(), anyString());
@@ -840,6 +839,34 @@ public class AzureActiveDirectoryWebViewClientTest {
         } else {
             Mockito.verify(callback).onChallengeResponseReceived(any(RawAuthorizationResult.class));
         }
+        final RecordingSpan span = telemetry.captured();
+        final int eventCount = span.mEvents.size();
+        client.closeComplianceRemediation("CANCELLED");
+        client.closeComplianceRemediation("view_destroyed");
+        assertSame(observation, client.initializeComplianceRemediationTelemetry());
+        assertTrue(client.shouldOverrideUrlLoading(mMockWebView, remediationNavigation(website)));
+        assertSame(span, telemetry.captured());
+        assertEquals(1, span.mEndCount);
+        assertEquals(eventCount, span.mEvents.size());
+    }
+
+    @Test
+    @Config(shadows = {ShadowProcessUtil.class})
+    public void testComplianceRemediationClosedBeforeNavigationCannotStartObservation() {
+        setComplianceRemediationFlight(false);
+        final AzureActiveDirectoryWebViewClient client = Mockito.spy(mWebViewClient);
+        Mockito.doNothing().when(client).processWebsiteRequest(any(), anyString());
+        client.initializeComplianceRemediationTelemetry();
+        final CapturingSpanFactory telemetry = new CapturingSpanFactory(SpanName.ComplianceRemediation.name());
+        OTelUtility.setSpanFactory(telemetry);
+        final String url = "browser://portal.manage.microsoft.com/?portalAction=Compliance";
+
+        client.closeComplianceRemediation("view_destroyed");
+        client.initializeComplianceRemediationTelemetry();
+        assertTrue(client.shouldOverrideUrlLoading(mMockWebView, remediationNavigation(url)));
+
+        assertNull(telemetry.captured());
+        Mockito.verify(client).processWebsiteRequest(mMockWebView, url);
     }
 
     @Test
@@ -849,7 +876,7 @@ public class AzureActiveDirectoryWebViewClientTest {
         setComplianceRemediationFlight(false);
         final AzureActiveDirectoryWebViewClient client = Mockito.spy(mWebViewClient);
         Mockito.doNothing().when(client).processWebsiteRequest(any(), anyString());
-        client.setComplianceRemediationTelemetry(new ComplianceRemediationTelemetry(mActivity, null, null));
+        client.initializeComplianceRemediationTelemetry();
         final CapturingSpanFactory telemetry = new CapturingSpanFactory(SpanName.ComplianceRemediation.name());
         OTelUtility.setSpanFactory(telemetry);
         final String complianceUrl = "browser://portal.manage.microsoft.com/?portalAction=Compliance";
@@ -862,7 +889,7 @@ public class AzureActiveDirectoryWebViewClientTest {
                 remediationNavigation("browser://example.test/?portalAction=Compliance")));
         final AzureActiveDirectoryWebViewClient redirectClient = buildClientWithRedirectUri(
                 Mockito.mock(IAuthorizationCompletionCallback.class), "msauth://compliance");
-        redirectClient.setComplianceRemediationTelemetry(new ComplianceRemediationTelemetry(mActivity, null, null));
+        redirectClient.initializeComplianceRemediationTelemetry();
         assertTrue(redirectClient.shouldOverrideUrlLoading(mMockWebView,
                 remediationNavigation("msauth://compliance?code=synthetic-code&state=synthetic-state")));
 
@@ -874,7 +901,7 @@ public class AzureActiveDirectoryWebViewClientTest {
         setComplianceRemediationFlight(false);
         final AzureActiveDirectoryWebViewClient client = Mockito.spy(mWebViewClient);
         Mockito.doNothing().when(client).processWebsiteRequest(any(), anyString());
-        client.setComplianceRemediationTelemetry(new ComplianceRemediationTelemetry(mActivity, null, null));
+        client.initializeComplianceRemediationTelemetry();
         final CapturingSpanFactory telemetry = new CapturingSpanFactory(SpanName.ComplianceRemediation.name());
         OTelUtility.setSpanFactory(telemetry);
         try (MockedStatic<ProcessUtil> process = Mockito.mockStatic(ProcessUtil.class)) {
@@ -904,9 +931,7 @@ public class AzureActiveDirectoryWebViewClientTest {
                 host, Mockito.mock(IAuthorizationCompletionCallback.class), url -> { },
                 TEST_REDIRECT_URI, Mockito.mock(SwitchBrowserProtocolCoordinator.class), "homeTenantId", false));
         Mockito.doNothing().when(client).processWebsiteRequest(any(), anyString());
-        final ComplianceRemediationTelemetry observation =
-                new ComplianceRemediationTelemetry(host, null, "homeTenantId");
-        client.setComplianceRemediationTelemetry(observation);
+        client.initializeComplianceRemediationTelemetry();
         final Span span = Mockito.mock(Span.class);
         try (MockedStatic<OTelUtility> factory = Mockito.mockStatic(OTelUtility.class)) {
             factory.when(() -> OTelUtility.createSpanFromParent(
@@ -919,7 +944,7 @@ public class AzureActiveDirectoryWebViewClientTest {
             Mockito.verify(span).setAttribute(AttributeName.correlation_id.name(), "request-correlation");
             Mockito.verify(span).setAttribute(AttributeName.tenant_id.name(), "homeTenantId");
             Mockito.verify(span, never()).end();
-            observation.finish();
+            client.closeComplianceRemediation("CANCELLED");
             Mockito.verify(span).end();
         }
     }
@@ -930,9 +955,7 @@ public class AzureActiveDirectoryWebViewClientTest {
         setComplianceRemediationFlight(false);
         final AzureActiveDirectoryWebViewClient client = Mockito.spy(mWebViewClient);
         Mockito.doNothing().when(client).processWebsiteRequest(any(), anyString());
-        final ComplianceRemediationTelemetry observation =
-                new ComplianceRemediationTelemetry(mActivity, null, null);
-        client.setComplianceRemediationTelemetry(observation);
+        client.initializeComplianceRemediationTelemetry();
         final Span span = Mockito.mock(Span.class);
         Mockito.doThrow(new IllegalStateException("telemetry")).when(span)
                 .setAttribute(AttributeName.compliance_remediation_flight_enabled.name(), false);
@@ -944,7 +967,7 @@ public class AzureActiveDirectoryWebViewClientTest {
             assertTrue(client.shouldOverrideUrlLoading(mMockWebView, remediationNavigation(url)));
 
             Mockito.verify(client).processWebsiteRequest(mMockWebView, url);
-            observation.finish();
+            client.closeComplianceRemediation("CANCELLED");
             Mockito.verify(span).end();
         }
     }

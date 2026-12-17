@@ -131,7 +131,7 @@ public class WebViewAuthorizationFragment extends AuthorizationFragment {
 
     private boolean mPasskeyWebListenerHooked;
 
-    private AzureActiveDirectoryWebViewClient mAADWebViewClient;
+    private volatile AzureActiveDirectoryWebViewClient mAADWebViewClient;
 
     private ProgressBar mProgressBar;
 
@@ -199,7 +199,7 @@ public class WebViewAuthorizationFragment extends AuthorizationFragment {
      */
     @Nullable
     private volatile ComplianceRemediationHandler mComplianceRemediationHandler;
-    private volatile ComplianceRemediationTelemetry mComplianceRemediationTelemetry;
+    private volatile boolean mComplianceRemediationClosed;
 
     // This is used by LegacyFido2ApiManager to launch a PendingIntent received by the legacy API.
     private ActivityResultLauncher<LegacyFido2ApiObject> mFidoLauncher;
@@ -358,13 +358,8 @@ public class WebViewAuthorizationFragment extends AuthorizationFragment {
         }
         mAADWebViewClient = createAADWebViewClient(activity);
         final ActivityResultLauncher<Intent> remediationLauncher = mComplianceRemediationLauncher;
-        if (isBrokerRequest || remediationLauncher != null) {
-            if (mComplianceRemediationTelemetry == null) {
-                mComplianceRemediationTelemetry = new ComplianceRemediationTelemetry(
-                        activity, getCorrelationId(), mUtid);
-            }
-            mAADWebViewClient.setComplianceRemediationTelemetry(mComplianceRemediationTelemetry);
-        }
+        final ComplianceRemediationTelemetry telemetry = isBrokerRequest || remediationLauncher != null
+                ? mAADWebViewClient.initializeComplianceRemediationTelemetry() : null;
         if (remediationLauncher != null) {
             mComplianceRemediationHandler = new ComplianceRemediationHandler(
                     activity,
@@ -373,8 +368,11 @@ public class WebViewAuthorizationFragment extends AuthorizationFragment {
                     this::recheckComplianceAuthorization,
                     error -> new AuthorizationCompletionCallback()
                             .onChallengeResponseReceived(RawAuthorizationResult.fromThrowable(error)),
-                    mComplianceRemediationTelemetry);
+                    telemetry);
             mAADWebViewClient.setComplianceRemediationHandler(mComplianceRemediationHandler);
+        }
+        if (mComplianceRemediationClosed) {
+            mAADWebViewClient.closeComplianceRemediation("authorization_closed");
         }
         setUpWebView(view, mAADWebViewClient);
         initializeAuthUxJavaScriptApi(mAADWebViewClient, mWebView, mAuthorizationRequestUrl);
@@ -1047,9 +1045,9 @@ public class WebViewAuthorizationFragment extends AuthorizationFragment {
     }
 
     /**
-     * Revokes remediation ownership before result delivery, then ends telemetry, detaches the handler and
-     * unregisters its launcher on the main thread. Safe to repeat during result delivery and teardown;
-     * background callers post UI cleanup only after invalidating the handler.
+     * Notifies the client before result delivery or teardown, then releases the Fragment-owned
+     * handler reference and launcher on main. The client invalidates synchronously before posting
+     * telemetry finalization and handler detachment.
      * Does not close the management app or itself complete authorization.
      *
      * @param reason the termination reason; the handler retains the first reason it receives.
@@ -1058,17 +1056,17 @@ public class WebViewAuthorizationFragment extends AuthorizationFragment {
         final String methodTag = TAG + ":clearComplianceRemediation";
         final ComplianceRemediationHandler handler = mComplianceRemediationHandler;
         final ActivityResultLauncher<Intent> launcher = mComplianceRemediationLauncher;
-        final ComplianceRemediationTelemetry telemetry = mComplianceRemediationTelemetry;
-        if (handler == null && launcher == null && telemetry == null) {
+        final AzureActiveDirectoryWebViewClient client = mAADWebViewClient;
+        if (isBrokerRequest || handler != null || launcher != null) {
+            // Preserve terminal ownership if this Fragment later creates a replacement client.
+            mComplianceRemediationClosed = true;
+        }
+        if (client != null) {
+            client.closeComplianceRemediation(reason);
+        }
+        if (handler == null && launcher == null) {
             return;
         }
-        if (telemetry != null) {
-            telemetry.invalidate();
-        }
-        if (handler != null) {
-            handler.invalidate(reason);
-        }
-        // Serialize invalidation with dispatch, but keep Activity Result and WebView cleanup on main.
         if (Looper.myLooper() != Looper.getMainLooper()) {
             if (!new Handler(Looper.getMainLooper()).post(() -> clearComplianceRemediation(reason))) {
                 Logger.error(methodTag, "Cannot dispatch compliance remediation cleanup to the main thread.", null);
@@ -1080,18 +1078,11 @@ public class WebViewAuthorizationFragment extends AuthorizationFragment {
                     "Clearing compliance remediation. Reason: " + reason);
         }
         if (handler != null) {
-            handler.finishTelemetry();
             mComplianceRemediationHandler = null;
-            if (mAADWebViewClient != null) {
-                mAADWebViewClient.setComplianceRemediationHandler(null);
-            }
         }
         if (launcher != null) {
             launcher.unregister();
             mComplianceRemediationLauncher = null;
-        }
-        if (telemetry != null) {
-            telemetry.finish();
         }
     }
 

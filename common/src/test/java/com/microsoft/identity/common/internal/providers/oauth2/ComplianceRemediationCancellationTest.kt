@@ -41,7 +41,6 @@ import com.microsoft.identity.common.internal.broker.BrokerValidator
 import com.microsoft.identity.common.internal.broker.PackageHelper
 import com.microsoft.identity.common.internal.ui.webview.AzureActiveDirectoryWebViewClient
 import com.microsoft.identity.common.internal.ui.webview.ComplianceRemediationHandler
-import com.microsoft.identity.common.internal.ui.webview.ComplianceRemediationTelemetry
 import com.microsoft.identity.common.internal.ui.webview.switchbrowser.SwitchBrowserProtocolCoordinator
 import com.microsoft.identity.common.java.flighting.CommonFlight
 import com.microsoft.identity.common.java.flighting.CommonFlightsManager
@@ -115,15 +114,13 @@ class ComplianceRemediationCancellationTest {
             whenever(validator.isSignedByKnownKeys(eq(COMPANY_PORTAL_APP_PACKAGE_NAME), any())).thenReturn(true)
         }
         client = RecordingClient(activity, fragment.AuthorizationCompletionCallback())
-        val telemetry = ComplianceRemediationTelemetry(activity, null, null)
+        val telemetry = client.initializeComplianceRemediationTelemetry()
         handoff = ComplianceRemediationHandler(activity, launcher, { if (active) webView else null },
             { webView.loadUrl("https://login.example.test/original") }, {}, telemetry)
-        setField("mComplianceRemediationTelemetry", telemetry)
         setField("mComplianceRemediationHandler", handoff)
         setField("mComplianceRemediationLauncher", launcher)
         setField("mAADWebViewClient", client)
         client.setComplianceRemediationHandler(handoff)
-        client.setComplianceRemediationTelemetry(telemetry)
     }
 
     @After
