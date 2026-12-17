@@ -337,6 +337,24 @@ public class UrlConnectionHttpClientOptionsTest {
     }
 
     @Test
+    public void skipResponseBody_preservesStatusAndStreamsEmptyDeleteWithoutReadingBody() throws Exception {
+        final UrlConnectionHttpClient client = UrlConnectionHttpClient.builder()
+                .skipResponseBody(true).useFixedLengthStreamingMode(true).build();
+        for (final int status : new int[]{204, 404}) {
+            final HttpURLConnection connection = connection(status, new byte[]{-1}, status == 404);
+            HttpUrlConnectionFactory.addMockedConnection(connection);
+            final HttpResponse response = client.delete(url(), Collections.emptyMap(), new byte[0]);
+            assertEquals(status, response.getStatusCode());
+            assertEquals("", response.getBody());
+            Mockito.verify(connection).setFixedLengthStreamingMode(0);
+            Mockito.verify(connection).getOutputStream();
+            Mockito.verify(connection, Mockito.never()).getInputStream();
+            Mockito.verify(connection, Mockito.never()).getErrorStream();
+            Mockito.verify(connection).disconnect();
+        }
+    }
+
+    @Test
     public void redaction_happensBeforeErrorEventConstruction_andNormalObserverDelivery() throws Exception {
         final Field singleton = Telemetry.class.getDeclaredField("sTelemetryInstance");
         singleton.setAccessible(true);
@@ -387,7 +405,18 @@ public class UrlConnectionHttpClientOptionsTest {
             assertNull(expectSetupFailure(true).getCause());
             assertNull(expectOutputFailure(true, true).getCause());
 
+            HttpUrlConnectionFactory.addMockedConnection(connection(200, REQUEST_BODY, false));
+            final HttpResponse result = UrlConnectionHttpClient.builder().redactRequestUrl(true).build()
+                    .delete(new URL(url(), SENTINEL), Collections.emptyMap(), new byte[0]);
+            assertEquals(new String(REQUEST_BODY, StandardCharsets.UTF_8), result.getBody());
+
             final List<Map<String, String>> atConstruction = Telemetry.getInstance().getMap(correlation);
+            final String defaultUrl = url().toExternalForm();
+            assertTrue(atConstruction.stream().anyMatch(event ->
+                    defaultUrl.equals(event.get(TelemetryEventStrings.Key.HTTP_PATH))));
+            assertTrue(atConstruction.stream().anyMatch(event ->
+                    "DELETE".equals(event.get(TelemetryEventStrings.Key.HTTP_METHOD))
+                            && !event.containsKey(TelemetryEventStrings.Key.HTTP_PATH)));
             assertTrue(atConstruction.stream().anyMatch(event -> ClientException.IO_ERROR.equals(
                     event.get(TelemetryEventStrings.Key.ERROR_CODE))));
             assertTrue(atConstruction.stream().anyMatch(event -> ClientException.TIMED_OUT.equals(

@@ -1,5 +1,6 @@
 vNext
 ----------
+- [MINOR] Allow HTTP clients to omit request URLs from telemetry and skip response bodies independently. (AB#3843918)
 - [PATCH] Retire the EnableAmApiWorkProfileExtraQueryParameters flight; Microsoft authorization requests always carry x-client-MN, x-client-ReleaseOS and x-client-WPAvailable and platform initialization always detects work-profile availability, Fixes AB#3852162
 - [PATCH] Scope Common4j PR coverage comparison to changed files, matching Common, to avoid failures from unrelated coverage variation, Fixes AB#3851611
 - [PATCH] Avoid false-positive CI coverage failures when covered code is deleted without losing coverage in retained or added code.
