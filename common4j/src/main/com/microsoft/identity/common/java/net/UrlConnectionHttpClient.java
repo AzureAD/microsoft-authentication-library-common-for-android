@@ -175,9 +175,6 @@ public class UrlConnectionHttpClient extends AbstractHttpClient {
     /** Omit the URL from HTTP start telemetry. Defaults to false. */
     private final boolean redactRequestUrl;
 
-    /** Return an empty body without consuming success or error streams. Defaults to false. */
-    private final boolean skipResponseBody;
-
     /**
      * Retains the original public constructor and its legacy transport defaults.
      */
@@ -202,7 +199,6 @@ public class UrlConnectionHttpClient extends AbstractHttpClient {
         this.strictUtf8Decoding = false;
         this.redactIOExceptionDetails = false;
         this.redactRequestUrl = false;
-        this.skipResponseBody = false;
     }
 
     /**
@@ -223,8 +219,7 @@ public class UrlConnectionHttpClient extends AbstractHttpClient {
                                     @Nullable final Integer maxResponseBodyBytes,
                                     @Nullable final Boolean strictUtf8Decoding,
                                     @Nullable final Boolean redactIOExceptionDetails,
-                                    @Nullable final Boolean redactRequestUrl,
-                                    @Nullable final Boolean skipResponseBody) {
+                                    @Nullable final Boolean redactRequestUrl) {
 
         if (maxResponseBodyBytes != null && maxResponseBodyBytes <= 0) {
             throw new IllegalArgumentException("Maximum response body size must be positive.");
@@ -247,7 +242,6 @@ public class UrlConnectionHttpClient extends AbstractHttpClient {
         this.strictUtf8Decoding = Boolean.TRUE.equals(strictUtf8Decoding);
         this.redactIOExceptionDetails = Boolean.TRUE.equals(redactIOExceptionDetails);
         this.redactRequestUrl = Boolean.TRUE.equals(redactRequestUrl);
-        this.skipResponseBody = Boolean.TRUE.equals(skipResponseBody);
 
         final List<String> protocol = supportedSslProtocols != null ?
                 supportedSslProtocols : SSLSocketFactoryWrapper.SUPPORTED_SSL_PROTOCOLS;
@@ -301,8 +295,8 @@ public class UrlConnectionHttpClient extends AbstractHttpClient {
      * Record the beginning of an http request.
      */
     private void recordHttpTelemetryEventStart(@NonNull final String requestMethod,
-                                                      @NonNull final URL requestUrl,
-                                                      final String requestId) {
+                                               @NonNull final URL requestUrl,
+                                               final String requestId) {
         Telemetry.emit(
                 new HttpStartEvent()
                         .putMethod(requestMethod)
@@ -534,9 +528,6 @@ public class UrlConnectionHttpClient extends AbstractHttpClient {
             if (cancellationSignal != null) {
                 cancellationSignal.unregisterOnCancel(disconnectAction);
             }
-            if (skipResponseBody) {
-                urlConnection.disconnect();
-            }
         }
     }
 
@@ -546,17 +537,18 @@ public class UrlConnectionHttpClient extends AbstractHttpClient {
         HttpResponse response = null;
         Throwable failure = null;
         try {
-            if (!skipResponseBody) {
-                try {
-                    responseStream = urlConnection.getInputStream();
-                } catch (final SocketTimeoutException e) {
-                    throw e;
-                } catch (final IOException ioException) {
-                    // HTTP errors such as 404 can expose a body through the error stream.
-                    Logger.warn(TAG, "IOException while reading response stream: "
-                            + ioException.getClass().getSimpleName());
-                    responseStream = urlConnection.getErrorStream();
-                }
+            try {
+                responseStream = urlConnection.getInputStream();
+            } catch (final SocketTimeoutException e) {
+                // SocketTimeoutExcetion is thrown when connection timeout happens. For connection
+                // timeout, we want to retry once. Throw the exception to the upper layer, and the
+                // upper layer will handle the retry.
+                throw e;
+            } catch (final IOException ioException) {
+                // 404, for example, will generate an exception.  We should catch it.
+                Logger.warn(TAG, "IOException while reading response stream: "
+                        + ioException.getClass().getSimpleName());
+                responseStream = urlConnection.getErrorStream();
             }
 
             final int statusCode = urlConnection.getResponseCode();
