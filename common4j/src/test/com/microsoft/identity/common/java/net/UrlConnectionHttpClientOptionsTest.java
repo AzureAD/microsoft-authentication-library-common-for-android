@@ -340,17 +340,43 @@ public class UrlConnectionHttpClientOptionsTest {
     public void skipResponseBody_preservesStatusAndStreamsEmptyDeleteWithoutReadingBody() throws Exception {
         final UrlConnectionHttpClient client = UrlConnectionHttpClient.builder()
                 .skipResponseBody(true).useFixedLengthStreamingMode(true).build();
+        final Map<String, List<String>> responseHeaders = Collections.singletonMap(
+                "Content-Type", Collections.singletonList("application/json"));
         for (final int status : new int[]{204, 404}) {
             final HttpURLConnection connection = connection(status, new byte[]{-1}, status == 404);
+            Mockito.when(connection.getHeaderFields()).thenReturn(responseHeaders);
             HttpUrlConnectionFactory.addMockedConnection(connection);
             final HttpResponse response = client.delete(url(), Collections.emptyMap(), new byte[0]);
             assertEquals(status, response.getStatusCode());
             assertEquals("", response.getBody());
+            assertEquals(responseHeaders, response.getHeaders());
             Mockito.verify(connection).setFixedLengthStreamingMode(0);
             Mockito.verify(connection).getOutputStream();
             Mockito.verify(connection, Mockito.never()).getInputStream();
             Mockito.verify(connection, Mockito.never()).getErrorStream();
             Mockito.verify(connection).disconnect();
+        }
+    }
+
+    @Test
+    public void skipResponseBody_statusTimeout_disconnectsAndPreservesErrorMapping() throws Exception {
+        for (final boolean redact : new boolean[]{false, true}) {
+            final SocketTimeoutException primary = new SocketTimeoutException(SENTINEL);
+            final HttpURLConnection connection = connection(200, new byte[0], false);
+            Mockito.when(connection.getResponseCode()).thenThrow(primary);
+            Mockito.clearInvocations(connection);
+            HttpUrlConnectionFactory.addMockedConnection(connection);
+
+            final ClientException error = expectIoFailure(UrlConnectionHttpClient.builder()
+                    .retryPolicy(new NoRetryPolicy())
+                    .skipResponseBody(true)
+                    .redactIOExceptionDetails(redact)
+                    .build());
+            assertTrue(ConnectionError.CONNECTION_TIMEOUT.compare(error));
+            assertFailureDetails(error, primary, redact);
+            Mockito.verify(connection).disconnect();
+            Mockito.verify(connection, Mockito.never()).getInputStream();
+            Mockito.verify(connection, Mockito.never()).getErrorStream();
         }
     }
 
