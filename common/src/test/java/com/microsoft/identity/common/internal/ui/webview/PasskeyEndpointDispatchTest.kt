@@ -46,6 +46,9 @@ import com.microsoft.identity.common.java.opentelemetry.DefaultOTelSpanFactory
 import com.microsoft.identity.common.java.opentelemetry.IOTelSpanFactory
 import com.microsoft.identity.common.java.opentelemetry.OTelUtility
 import com.microsoft.identity.common.java.opentelemetry.SpanName
+import com.microsoft.identity.common.java.providers.RawAuthorizationResult
+import com.microsoft.identity.common.java.telemetry.Telemetry
+import com.microsoft.identity.common.java.telemetry.events.ErrorEvent
 import com.microsoft.identity.common.java.ui.webview.authorization.IAuthorizationCompletionCallback
 import io.opentelemetry.api.trace.Span
 import io.opentelemetry.api.trace.SpanContext
@@ -141,7 +144,7 @@ class PasskeyEndpointDispatchTest {
     }
 
     private fun dispatch(
-        submitUrl: String = "https://login.microsoftonline.com/common/credential",
+        submitUrl: String? = "https://login.microsoftonline.com/common/credential",
         version: String = "1.0",
         modern: Boolean = false,
         mainFrame: Boolean = true,
@@ -152,7 +155,9 @@ class PasskeyEndpointDispatchTest {
             .appendQueryParameter("challenge", challengeValue)
             .appendQueryParameter("relyingPartyIdentifier", "login.microsoft.com")
             .appendQueryParameter("version", version)
-            .appendQueryParameter("submitUrl", submitUrl)
+            .apply {
+                if (submitUrl != null) appendQueryParameter("submitUrl", submitUrl)
+            }
             .appendQueryParameter("context", "sample-context sample-flow-token")
             .build().encodedQuery
         val url = "${FidoConstants.PASSKEY_PROTOCOL_REDIRECT}?$query"
@@ -256,6 +261,48 @@ class PasskeyEndpointDispatchTest {
         assertTrue(webView.hasContext())
         assertFalse(webView.isRegularAssertion())
         verify(span).setStatus(StatusCode.OK)
+    }
+
+    @Test
+    fun shadowInvalidSubmitPreservesLegacyErrorEventsAndResponse() {
+        listOf(null, "", " \t", "not a url", "custom://response.example/common/credential")
+            .forEach { submitUrl ->
+                listOf(false, true).forEach { observationEnabled ->
+                    observed = observationEnabled
+                    clearInvocations(span, callback)
+                    mockStatic(Telemetry::class.java).use { telemetry ->
+                        dispatch(submitUrl)
+
+                        // Legacy validation and returnError each construct an exception.
+                        telemetry.verify({ Telemetry.emit(any(ErrorEvent::class.java)) }, times(2))
+                    }
+                    val result = ArgumentCaptor.forClass(RawAuthorizationResult::class.java)
+                    verify(callback).onChallengeResponseReceived(result.capture())
+                    assertEquals(RawAuthorizationResult.ResultCode.NON_OAUTH_ERROR, result.value.resultCode)
+                    assertEquals(
+                        ClientException.PASSKEY_PROTOCOL_REQUEST_PARSING_ERROR,
+                        result.value.exception?.errorCode
+                    )
+                    assertEquals(
+                        when {
+                            submitUrl == null -> "submitUrl not provided"
+                            submitUrl.isBlank() -> "submitUrl is empty"
+                            else -> "submitUrl value is malformed."
+                        },
+                        result.value.exception?.message
+                    )
+                    assertFalse(webView.urlLoaded)
+                    verify(webView, atLeastOnce()).stopLoading()
+                    if (observationEnabled) {
+                        verify(span).setAttribute(AttributeName.passkey_submit_endpoint_result.name, "MALFORMED")
+                        verify(span).setAttribute(AttributeName.passkey_endpoint_policy_action.name, "WOULD_REJECT")
+                        verify(span).setStatus(StatusCode.OK)
+                        verify(span, never()).recordException(any(Throwable::class.java))
+                    } else {
+                        verifyNoInteractions(span)
+                    }
+                }
+            }
     }
 
     @Test

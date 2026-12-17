@@ -39,6 +39,10 @@ Policy telemetry uses the shared WebView span-creation helper and span-wide
 sampling configuration. Caller metadata is attached after span creation for
 diagnostics; this policy does not supply it for caller-specific sampling.
 
+Shadow inspection does not construct validation exceptions or add legacy error
+events. Invalid submit fields remain `MALFORMED` policy verdicts; the existing
+challenge handler retains its validation and error reporting.
+
 The two hosts do not need to match or belong to the same cloud, provided each
 passes its own checks. These checks do not validate the current WebView page,
 the relying party, or the relationship between the source and destination.

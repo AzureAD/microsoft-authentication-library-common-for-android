@@ -27,11 +27,14 @@ import android.net.Uri
 import com.microsoft.identity.common.BuildConfig
 import com.microsoft.identity.common.java.exception.ClientException
 import com.microsoft.identity.common.java.opentelemetry.AttributeName
+import com.microsoft.identity.common.java.telemetry.Telemetry
+import com.microsoft.identity.common.java.telemetry.events.ErrorEvent
 import com.microsoft.identity.common.logging.Logger
 import io.opentelemetry.api.trace.Span
 import org.junit.Assert.assertThrows
 import org.junit.Test
 import org.junit.runner.RunWith
+import org.mockito.Mockito.any
 import org.mockito.Mockito.mock
 import org.mockito.Mockito.mockStatic
 import org.mockito.Mockito.verify
@@ -249,20 +252,26 @@ class PasskeyEndpointPolicyTest {
 
     @Test
     fun missingAndMalformedFieldsRemainShadowOnly() {
-        listOf(null, "", "not a url", "custom://response.example/common/credential").forEach {
-            val span = mock(Span::class.java)
-            policy.evaluateAndRecord(null, challenge(it), span, false)
-            verify(span).setAttribute(AttributeName.passkey_incoming_endpoint_result.name, "MISSING")
-            verify(span).setAttribute(AttributeName.passkey_submit_endpoint_result.name, "MALFORMED")
-            verify(span).setAttribute(AttributeName.passkey_endpoint_policy_action.name, "WOULD_REJECT")
+        mockStatic(Telemetry::class.java).use { telemetry ->
+            listOf(null, "", " \t", "not a url", "custom://response.example/common/credential").forEach {
+                val span = mock(Span::class.java)
+                policy.evaluateAndRecord(null, challenge(it), span, false)
+                verify(span).setAttribute(AttributeName.passkey_incoming_endpoint_result.name, "MISSING")
+                verify(span).setAttribute(AttributeName.passkey_submit_endpoint_result.name, "MALFORMED")
+                verify(span).setAttribute(AttributeName.passkey_endpoint_policy_action.name, "WOULD_REJECT")
+            }
+            telemetry.verifyNoInteractions()
         }
     }
 
     @Test
     fun malformedSubmitFieldRecordsBothVerdictsBeforeEnforcementThrows() {
         val span = mock(Span::class.java)
-        assertThrows(ClientException::class.java) {
-            policy.evaluateAndRecord("https://request.example/authorize", challenge(null), span, true)
+        mockStatic(Telemetry::class.java).use { telemetry ->
+            assertThrows(ClientException::class.java) {
+                policy.evaluateAndRecord("https://request.example/authorize", challenge(null), span, true)
+            }
+            telemetry.verify { Telemetry.emit(any(ErrorEvent::class.java)) }
         }
         verify(span).setAttribute(AttributeName.passkey_incoming_endpoint_result.name, "ALLOWED")
         verify(span).setAttribute(AttributeName.passkey_submit_endpoint_result.name, "MALFORMED")

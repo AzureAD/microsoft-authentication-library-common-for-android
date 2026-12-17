@@ -196,16 +196,9 @@ class PasskeyEndpointPolicy(
         val incomingUri = parse(requestUrl)
         val incomingResult = evaluateIncomingEndpoint(requestUrl, incomingUri)
 
-        // Field validation is lazy: observing a malformed field must not change shadow behavior.
-        var submitFieldInvalid = false
-        val submitUrl = try {
-            challenge.submitUrl.getOrThrow()
-        } catch (exception: ClientException) {
-            submitFieldInvalid = true
-            null
-        }
+        val submitUrl = FidoChallengeField.inspectSubmitUrl(challenge.submitUrl)
         val submitUri = parse(submitUrl)
-        val submitResult = if (submitFieldInvalid) {
+        val submitResult = if (submitUrl == null) {
             Result.MALFORMED
         } else {
             evaluateSubmitEndpoint(submitUrl, submitUri)
