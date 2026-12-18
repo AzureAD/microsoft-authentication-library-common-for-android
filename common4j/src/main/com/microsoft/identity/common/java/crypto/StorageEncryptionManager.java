@@ -277,7 +277,7 @@ public abstract class StorageEncryptionManager implements IKeyAccessor {
      *                                          [KeyIdentifier][encryptedData][iv][MACDigest].
      * @param keyProvider                         a {@link ISecretKeyProvider} to load the decryption key from.
      */
-    private byte[] decryptWithSecretKey(final byte[] encryptedBlobWithoutEncodeVersion,
+    protected byte[] decryptWithSecretKey(final byte[] encryptedBlobWithoutEncodeVersion,
                                         @NonNull final ISecretKeyProvider keyProvider)
             throws ClientException {
         final String errCode;
