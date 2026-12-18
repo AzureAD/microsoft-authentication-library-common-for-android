@@ -395,6 +395,27 @@ public class AzureActiveDirectoryWebViewClientTest {
     }
 
     @Test
+    @Config(sdk = 28)
+    public void oneTimeHeader_redirectIsReloadedWithOnlyReusableHeaders() {
+        final String initialUrl = "https://login.microsoftonline.com/common/oauth2/authorize";
+        final String redirectUrl = "https://login.microsoftonline.com/common/oauth2/authorize?next=1";
+        final WebView webView = Mockito.mock(WebView.class);
+        final HashMap<String, String> initialHeaders = new HashMap<>(mRequestHeaders);
+        initialHeaders.put("x-ms-authapp-local", "\"user%40contoso.com\"");
+        final WebResourceRequest request = Mockito.mock(WebResourceRequest.class);
+        when(request.getUrl()).thenReturn(Uri.parse(redirectUrl));
+        when(request.isForMainFrame()).thenReturn(true);
+        when(request.isRedirect()).thenReturn(true);
+
+        mWebViewClient.loadWithOneTimeHeader(webView, initialUrl, initialHeaders);
+
+        assertTrue(mWebViewClient.shouldOverrideUrlLoading(webView, request));
+        Mockito.verify(webView).loadUrl(redirectUrl, mRequestHeaders);
+        assertFalse(mWebViewClient.shouldOverrideUrlLoading(webView, request));
+        Mockito.verify(webView, Mockito.times(1)).loadUrl(redirectUrl, mRequestHeaders);
+    }
+
+    @Test
     @Config(shadows = {ShadowProcessUtil.class})
     public void testPageStarted_withoutManagedSession_doesNotInstallLegacyBridge() {
         final IFlightsProvider flightsProvider = Mockito.mock(IFlightsProvider.class);

@@ -1034,6 +1034,23 @@ public enum AttributeName {
      */
     operation_outcome,
 
+    // Flow A attributes must also be registered in Broker's AttributeName before rollout.
+    /**
+     * Flow A cohort for an eligible brokered sign-in: flight or control. Never set for ineligible requests.
+     */
+    auth_app_availability_group,
+
+    /**
+     * Bounded Flow A outcome for the last evaluated launch: not_eligible, flight_off, unsupported,
+     * rejected, provider_disabled, provider_error, provider_invalid_request, provider_timeout,
+     * timeout, incomplete, invalid_response, oversized, cancelled, header_ready,
+     * header_attach_failed, or header_sent. Contains no account data.
+     */
+    auth_app_availability_outcome,
+
+    /** Duration of the last Flow A availability check in milliseconds, excluding WebView time. */
+    auth_app_availability_duration_ms,
+
     //endregion
 
     //region x-ms-clientdata server telemetry attributes

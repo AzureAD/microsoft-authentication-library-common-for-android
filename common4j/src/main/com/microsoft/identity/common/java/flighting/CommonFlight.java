@@ -564,7 +564,18 @@ public enum CommonFlight implements IFlightConfig {
             owner = "pedroro",
             type = FlagType.KILL_SWITCH,
             premortem = "docs/premortem/OMIT_REFRESH_TOKEN_FROM_BROKER_ACCOUNTS_BUNDLE-Premortem.md")
-    OMIT_REFRESH_TOKEN_FROM_BROKER_ACCOUNTS_BUNDLE("OmitRefreshTokenFromBrokerAccountsBundle", true);
+    OMIT_REFRESH_TOKEN_FROM_BROKER_ACCOUNTS_BUNDLE("OmitRefreshTokenFromBrokerAccountsBundle", true),
+
+    /**
+     * Independent default-off master switch for the local Authenticator availability consumer.
+     * The selected flow's own decision is also required. Replaces the provisional
+     * EnableAuthAppLocalAvailability key; migrate ECS overrides to this exact key.
+     */
+    @FlightMeta(
+            owner = "abhpathak",
+            type = FlagType.RELEASE,
+            premortem = "docs/premortem/ENABLE_AUTH_APP_AVAILABILITY_CONSUMER-Premortem.md")
+    ENABLE_AUTH_APP_AVAILABILITY_CONSUMER("EnableAuthAppAvailabilityConsumer", false);
 
     private String key;
     private Object defaultValue;
