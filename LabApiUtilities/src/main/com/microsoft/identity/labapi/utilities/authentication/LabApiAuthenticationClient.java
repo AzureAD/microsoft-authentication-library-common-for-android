@@ -137,7 +137,7 @@ public class LabApiAuthenticationClient implements IAccessTokenSupplier {
         if (mLabCredential != null && mLabCredential.trim().length() > 0) {
             if(mLabCredential.endsWith(".pfx")) {
                 try (final InputStream inputStream = new FileInputStream(mLabCredential)) {
-                    final String certPass = mLabCertPassword == null ? "" : mLabCertPassword;
+                    final String certPass = LabCertificatePasswordResolver.resolve(mLabCertPassword);
                     authenticationResult = confidentialAuthClient.acquireToken(inputStream, certPass, tokenParameters);
                 } catch (final IOException e) {
                     throw new LabApiException(LabError.FAILED_TO_LOAD_CERTIFICATE);
