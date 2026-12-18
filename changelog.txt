@@ -1,5 +1,6 @@
 vNext
 ----------
+- [MINOR] Query Authenticator for local account availability and attach x-ms-authapp-local on the initial embedded WebView /authorize load, behind default-off EnableAuthAppAvailabilityConsumer, Fixes AB#3851517
 - [PATCH] Retire the ExposeCcsRequestIdInTokenResponse flight; the xms-ccs-requestid header value is always exposed in token response extra parameters, Fixes AB#3855137
 - [PATCH] Retire the EnableAmApiWorkProfileExtraQueryParameters flight; Microsoft authorization requests always carry x-client-MN, x-client-ReleaseOS and x-client-WPAvailable and platform initialization always detects work-profile availability, Fixes AB#3852162
 - [PATCH] Scope Common4j PR coverage comparison to changed files, matching Common, to avoid failures from unrelated coverage variation, Fixes AB#3851611
