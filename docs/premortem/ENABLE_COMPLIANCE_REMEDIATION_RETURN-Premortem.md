@@ -22,8 +22,8 @@
   depend on the existing Broker authorization/token result contracts. Shared
   management-owner resolution also affects the existing Device CA router
   independently of this flight.
-- Work item / change: [AB#3763672][work-item], [Common PR #3394][pr],
-  [companion Broker PR #417][broker-pr].
+- Work item / change: [AB#3763672][work-item], [Common PR #3400][pr],
+  [companion Broker PR #420][broker-pr].
 
 ## Purpose and expected behavior
 
@@ -180,14 +180,27 @@ Review the four tiles:
    Inspect sample counts and duration coverage in the results table; this is not
    total authentication time.
 
-**Interpretation:** Counts represent exported `ComplianceRemediation`
-observations, not all authentication requests. Sampling, unfinished spans and
-export loss limit coverage. Events retain their latest snapshots, not a complete
-attempt history. `RedirectType` identifies the latest recognized navigation:
+**Interpretation:** Each exported `ComplianceRemediation` span represents one
+admitted attempt, not an entire authentication request. Sequential attempts have
+distinct span IDs under the original authorization parent. Sampling, unfinished
+spans and export loss limit coverage. `RedirectType` identifies the first
+recognized navigation admitted to that attempt:
 `browser_compliance`, `msauth_compliance`, or `unknown` when the field is absent.
-The span's flight cohort remains fixed at the first recognized navigation's
-effective enablement; each routing event records effective enablement for its
-own format. `native_handling` and `legacy_handling` retain their existing meanings.
+The attempt span and its single routing event retain the admission-time values:
+
+- `compliance_remediation_flight_enabled`: effective enablement; master for browser
+  redirects, master AND msauth sub-flight for msauth redirects. Existing ON/OFF
+  cohort queries keep this meaning.
+- `compliance_remediation_master_flight_enabled`: the master flight value.
+- `compliance_remediation_msauth_flight_enabled`: the msauth sub-flight value,
+  captured even when the master is OFF; omitted for browser redirects.
+
+The two individual values are also recorded on the routing event. Dashboard KQL
+can extract them as additional diagnostic columns/filters without changing the
+existing effective-cohort grouping. Missing values on older builds mean unknown,
+not OFF; an absent msauth value on browser redirects means not applicable.
+Pending duplicate navigation does not overwrite these values.
+`native_handling` and `legacy_handling` retain their existing meanings.
 Missing flight values are not flight-OFF; routing-event presence is not definitive
 build identification.
 **Android return and recheck dispatch do not establish authentication success.**
@@ -260,7 +273,7 @@ retirement is approved.
 - **Governance:** Publish this premortem in Common, link it from the flight
   metadata and rerun required checks before release sign-off.
 
-[pr]: https://github.com/AzureAD/microsoft-authentication-library-common-for-android/pull/3394
-[broker-pr]: https://msft.ghe.com/security/ad-accounts-for-android/pull/417
+[pr]: https://github.com/AzureAD/microsoft-authentication-library-common-for-android/pull/3400
+[broker-pr]: https://msft.ghe.com/security/ad-accounts-for-android/pull/420
 [work-item]: https://identitydivision.visualstudio.com/Engineering/_workitems/edit/3763672
 [monitoring-dashboard]: https://dataexplorer.azure.com/dashboards/3f6536b7-62e6-407d-8071-31575adb78bb

@@ -799,11 +799,9 @@ public class AzureActiveDirectoryWebViewClientTest {
             client.setComplianceRemediationHandler(handler);
         }
         final String website = "browser://portal.manage.microsoft.com/?portalAction=Compliance";
-        RecordingSpan pendingSpan = null;
         for (final String url : Arrays.asList(website, "msauth://compliance?intuneRedirectUrl="
                 + Uri.encode("https://portal.manage.microsoft.com/?portalAction=Compliance"))) {
             final boolean navigationEnabled = enabled && (url.equals(website) || msauthEnabled);
-            final boolean alreadyPending = pendingSpan != null && pendingSpan.mEndCount == 0;
             if (navigationEnabled) {
                 Mockito.doAnswer(invocation -> {
                     assertNotNull(telemetry.captured());
@@ -816,23 +814,27 @@ public class AzureActiveDirectoryWebViewClientTest {
 
             final RecordingSpan span = telemetry.captured();
             assertNotNull(span);
-            assertEquals(alreadyPending || navigationEnabled,
+            assertEquals(navigationEnabled,
                     span.attribute(AttributeName.compliance_remediation_flight_enabled.name()));
+            assertEquals(enabled,
+                    span.attribute(AttributeName.compliance_remediation_master_flight_enabled.name()));
+            assertEquals(url.equals(website) ? null : msauthEnabled,
+                    span.attribute(AttributeName.compliance_remediation_msauth_flight_enabled.name()));
             final Attributes routing = span.mEvents.get(
                     span.mEventNames.lastIndexOf("compliance_remediation_routing"));
-            assertEquals(url.equals(website) || alreadyPending ? "browser_compliance" : "msauth_compliance",
+            assertEquals(url.equals(website) ? "browser_compliance" : "msauth_compliance",
                     routing.get(AttributeKey.stringKey(AttributeName.compliance_remediation_redirect_type.name())));
-            assertEquals(navigationEnabled || alreadyPending ? "native_handling" : "legacy_handling",
+            assertEquals(navigationEnabled ? "native_handling" : "legacy_handling",
                     routing.get(AttributeKey.stringKey(AttributeName.operation_outcome.name())));
-            assertEquals(navigationEnabled || alreadyPending,
+            assertEquals(navigationEnabled,
                     routing.get(AttributeKey.booleanKey(AttributeName.compliance_remediation_flight_enabled.name())));
+            assertEquals(enabled, routing.get(AttributeKey.booleanKey(
+                    AttributeName.compliance_remediation_master_flight_enabled.name())));
+            assertEquals(url.equals(website) ? null : msauthEnabled, routing.get(AttributeKey.booleanKey(
+                    AttributeName.compliance_remediation_msauth_flight_enabled.name())));
             assertEquals("homeTenantId", span.attribute(AttributeName.tenant_id.name()));
             assertEquals(navigationEnabled ? 0 : 1, span.mEndCount);
-            if (alreadyPending) {
-                assertSame(pendingSpan, span);
-                assertEquals(1, span.mEvents.size());
-            }
-            pendingSpan = span;
+            observation.endAttempt();
         }
         if (enabled) {
             Mockito.verify(handler, Mockito.times(msauthEnabled ? 2 : 1)).tryLaunch();
@@ -840,8 +842,6 @@ public class AzureActiveDirectoryWebViewClientTest {
         } else {
             Mockito.verify(client).processWebsiteRequest(mMockWebView, website);
             Mockito.verifyNoInteractions(handler);
-            Mockito.verify(CommonFlightsManager.INSTANCE.getFlightsProvider(), never())
-                    .isFlightEnabled(CommonFlight.ENABLE_MSAUTH_COMPLIANCE_REMEDIATION_RETURN);
         }
         if (enabled && msauthEnabled) {
             Mockito.verifyNoInteractions(callback);

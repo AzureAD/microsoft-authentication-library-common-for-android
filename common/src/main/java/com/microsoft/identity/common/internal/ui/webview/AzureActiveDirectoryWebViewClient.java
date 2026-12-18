@@ -829,7 +829,8 @@ public class AzureActiveDirectoryWebViewClient extends OAuth2WebViewClient {
                 final boolean remediationEnabled = isComplianceLink && CommonFlightsManager.INSTANCE
                         .getFlightsProvider().isFlightEnabled(CommonFlight.ENABLE_COMPLIANCE_REMEDIATION_RETURN);
                 if (isComplianceLink) {
-                    recordComplianceRemediationFlight(remediationEnabled, "browser_compliance");
+                    recordComplianceRemediationFlight(
+                            remediationEnabled, "browser_compliance", remediationEnabled, null);
                 }
                 if (handler != null && remediationEnabled) {
                     if (!handler.tryLaunch()) {
@@ -852,11 +853,13 @@ public class AzureActiveDirectoryWebViewClient extends OAuth2WebViewClient {
                                 "Consuming compliance navigation for a closed authorization request.");
                         return true;
                     }
-                    final boolean remediationEnabled = CommonFlightsManager.INSTANCE.getFlightsProvider()
-                            .isFlightEnabled(CommonFlight.ENABLE_COMPLIANCE_REMEDIATION_RETURN)
-                            && CommonFlightsManager.INSTANCE.getFlightsProvider()
+                    final boolean masterEnabled = CommonFlightsManager.INSTANCE.getFlightsProvider()
+                            .isFlightEnabled(CommonFlight.ENABLE_COMPLIANCE_REMEDIATION_RETURN);
+                    final boolean msauthEnabled = CommonFlightsManager.INSTANCE.getFlightsProvider()
                             .isFlightEnabled(CommonFlight.ENABLE_MSAUTH_COMPLIANCE_REMEDIATION_RETURN);
-                    recordComplianceRemediationFlight(remediationEnabled, "msauth_compliance");
+                    final boolean remediationEnabled = masterEnabled && msauthEnabled;
+                    recordComplianceRemediationFlight(
+                            remediationEnabled, "msauth_compliance", masterEnabled, msauthEnabled);
                     if (mComplianceRemediationHandler != null && remediationEnabled) {
                         Logger.info(methodTag, "It is a compliance remediation redirect request.");
                         // Route msauth compliance links to remediation or their website, not app installation.
@@ -1544,7 +1547,9 @@ public class AzureActiveDirectoryWebViewClient extends OAuth2WebViewClient {
     /** Observes admitted navigation without changing routing. */
     private void recordComplianceRemediationFlight(
             final boolean enabled,
-            @NonNull final String redirectType) {
+            @NonNull final String redirectType,
+            final boolean masterEnabled,
+            @Nullable final Boolean msauthEnabled) {
         final String methodTag = TAG + ":recordComplianceRemediationFlight";
         try {
             if (mComplianceRemediationTelemetry == null
@@ -1552,7 +1557,8 @@ public class AzureActiveDirectoryWebViewClient extends OAuth2WebViewClient {
                 return;
             }
             mComplianceRemediationTelemetry.recordNavigation(
-                    enabled, mComplianceRemediationHandler != null, redirectType);
+                    enabled, mComplianceRemediationHandler != null, redirectType,
+                    masterEnabled, msauthEnabled);
         } catch (final RuntimeException exception) {
             Logger.warn(methodTag,
                     "Cannot record compliance remediation flight status: " + exception.getClass().getSimpleName());

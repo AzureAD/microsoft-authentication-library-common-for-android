@@ -82,21 +82,38 @@ internal class ComplianceRemediationTelemetry(
 
     /** Pending duplicate navigation neither creates an attempt nor overwrites its routing decision. */
     @MainThread
-    fun recordNavigation(enabled: Boolean, hasHandler: Boolean, redirectType: String) {
+    @JvmOverloads
+    fun recordNavigation(
+        enabled: Boolean,
+        hasHandler: Boolean,
+        redirectType: String,
+        masterEnabled: Boolean? = null,
+        msauthEnabled: Boolean? = null,
+    ) {
         if (closing) return
         start(enabled)
         val current = attempt ?: return
         if (current.navigationRecorded) return
         current.navigationRecorded = true
-        recordEvent(
-            current,
-            "compliance_remediation_routing",
-            if (enabled && hasHandler) "native_handling" else "legacy_handling",
-            extra = Attributes.builder()
+        recordSafely {
+            val attributes = Attributes.builder()
                 .put(AttributeName.compliance_remediation_flight_enabled.name, enabled)
                 .put(AttributeName.compliance_remediation_redirect_type.name, redirectType)
-                .build(),
-        )
+            masterEnabled?.let {
+                attributes.put(AttributeName.compliance_remediation_master_flight_enabled.name, it)
+                current.span?.setAttribute(AttributeName.compliance_remediation_master_flight_enabled.name, it)
+            }
+            msauthEnabled?.let {
+                attributes.put(AttributeName.compliance_remediation_msauth_flight_enabled.name, it)
+                current.span?.setAttribute(AttributeName.compliance_remediation_msauth_flight_enabled.name, it)
+            }
+            recordEvent(
+                current,
+                "compliance_remediation_routing",
+                if (enabled && hasHandler) "native_handling" else "legacy_handling",
+                extra = attributes.build(),
+            )
+        }
     }
 
     /** Keeps synchronous launch/recheck tails on their admitted attempt until they unwind. */
