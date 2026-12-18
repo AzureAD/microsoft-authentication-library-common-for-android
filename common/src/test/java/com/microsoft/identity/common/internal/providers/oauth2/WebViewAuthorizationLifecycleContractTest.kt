@@ -26,6 +26,7 @@ import com.microsoft.identity.common.java.constants.FidoConstants
 import com.microsoft.identity.common.java.exception.ClientException
 import com.microsoft.identity.common.java.flighting.CommonFlight
 import com.microsoft.identity.common.java.flighting.CommonFlightsManager
+import com.microsoft.identity.common.java.flighting.IFlightConfig
 import com.microsoft.identity.common.java.flighting.IFlightsManager
 import com.microsoft.identity.common.java.flighting.IFlightsProvider
 import com.microsoft.identity.common.java.logging.DiagnosticContext
@@ -63,6 +64,9 @@ class WebViewAuthorizationLifecycleContractTest {
 
     @Before
     fun setUp() {
+        whenever(flights.getIntValue(any())).thenAnswer {
+            it.getArgument<IFlightConfig>(0).defaultValue as Int
+        }
         val manager = mock<IFlightsManager>()
         whenever(manager.getFlightsProvider(any())).thenReturn(flights)
         CommonFlightsManager.initializeCommonFlightsManager(manager)
