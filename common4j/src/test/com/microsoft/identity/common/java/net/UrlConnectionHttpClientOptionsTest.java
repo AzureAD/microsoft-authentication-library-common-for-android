@@ -216,6 +216,26 @@ public class UrlConnectionHttpClientOptionsTest {
     }
 
     @Test
+    public void skipResponseBody_preservesStatusAndHeadersWithoutOpeningStreams() throws Exception {
+        final UrlConnectionHttpClient client = UrlConnectionHttpClient.builder().skipResponseBody(true).build();
+        final Map<String, List<String>> headers = Collections.singletonMap(
+                "Content-Type", Collections.singletonList("application/json"));
+        for (final int status : new int[]{204, 404}) {
+            final HttpURLConnection connection = connection(status, new byte[0], status == 404);
+            Mockito.when(connection.getHeaderFields()).thenReturn(headers);
+            HttpUrlConnectionFactory.addMockedConnection(connection);
+
+            final HttpResponse response = client.delete(url(), Collections.emptyMap(), new byte[0]);
+            assertEquals(status, response.getStatusCode());
+            assertEquals(headers, response.getHeaders());
+            assertEquals("", response.getBody());
+            Mockito.verify(connection, Mockito.never()).getInputStream();
+            Mockito.verify(connection, Mockito.never()).getErrorStream();
+            Mockito.verify(connection).disconnect();
+        }
+    }
+
+    @Test
     public void legacyConstructor_preservesPublicDescriptorAndAllTransportDefaults() throws Exception {
         assertTrue(Modifier.isPublic(UrlConnectionHttpClient.class.getConstructor(
                 IRetryPolicy.class, int.class, int.class, int.class,
