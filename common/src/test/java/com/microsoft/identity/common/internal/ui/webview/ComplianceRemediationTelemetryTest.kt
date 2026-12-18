@@ -24,21 +24,28 @@ package com.microsoft.identity.common.internal.ui.webview
 
 import android.app.Activity
 import android.os.Build
+import com.microsoft.identity.common.internal.providers.oauth2.AuthorizationActivity
 import com.microsoft.identity.common.java.opentelemetry.AttributeName
 import com.microsoft.identity.common.java.opentelemetry.DefaultOTelSpanFactory
 import com.microsoft.identity.common.java.opentelemetry.IOTelSpanFactory
 import com.microsoft.identity.common.java.opentelemetry.OTelUtility
+import io.opentelemetry.api.baggage.Baggage
 import io.opentelemetry.api.common.AttributeKey
 import io.opentelemetry.api.common.Attributes
 import io.opentelemetry.api.trace.Span
+import io.opentelemetry.api.trace.SpanContext
+import io.opentelemetry.context.Context
+import io.opentelemetry.context.Scope
 import org.junit.After
 import org.junit.Assert.*
 import org.junit.Before
 import org.junit.Test
 import org.junit.runner.RunWith
 import org.mockito.kotlin.*
+import org.robolectric.Robolectric
 import org.robolectric.RobolectricTestRunner
 import org.robolectric.annotation.Config
+import org.robolectric.util.ReflectionHelpers
 
 @RunWith(RobolectricTestRunner::class)
 @Config(sdk = [Build.VERSION_CODES.P])
@@ -65,6 +72,39 @@ class ComplianceRemediationTelemetryTest {
         telemetry.finish()
         telemetry.recordNavigation(true, true, "msauth_compliance")
         verifyNoInteractions(factory, span)
+    }
+
+    @Test
+    fun parentLookupCompatibilityFailureDoesNotAbortInitialization() {
+        val context = mock<Context>()
+        whenever(context.get<Span>(any())).thenThrow(NoSuchMethodError("synthetic span lookup failure"))
+        val activity = Robolectric.buildActivity(AuthorizationActivity::class.java).get()
+        ReflectionHelpers.setField(activity, "mOtelContext", context)
+
+        telemetry = ComplianceRemediationTelemetry(activity, "synthetic-correlation", null)
+        telemetry.finish()
+
+        verifyNoInteractions(factory, span)
+    }
+
+    @Test
+    fun baggageLookupCompatibilityFailureDoesNotInterruptLegacyNavigation() {
+        val context = mock<Context>()
+        whenever(context.get<Baggage>(any()))
+            .thenThrow(NoSuchMethodError("synthetic baggage lookup failure"))
+        whenever(context.makeCurrent()).thenReturn(mock<Scope>())
+        val activity = Robolectric.buildActivity(AuthorizationActivity::class.java).get()
+        ReflectionHelpers.setField(activity, "mOtelContext", context)
+        ReflectionHelpers.setField(activity, "mSpanContext", SpanContext.getInvalid())
+        telemetry = ComplianceRemediationTelemetry(activity, "synthetic-correlation", null)
+        val navigation = mock<Runnable>()
+
+        telemetry.recordNavigation(false, false, "browser_compliance")
+        telemetry.runLegacyNavigation { navigation.run() }
+
+        verify(navigation).run()
+        verify(span).addEvent(eq("compliance_remediation_routing"), any<Attributes>())
+        verify(span).end()
     }
 
     @Test

@@ -27,10 +27,11 @@ import androidx.annotation.AnyThread
 import androidx.annotation.MainThread
 import com.microsoft.identity.common.internal.providers.oauth2.AuthorizationActivity
 import com.microsoft.identity.common.java.opentelemetry.AttributeName
+import com.microsoft.identity.common.java.opentelemetry.BaggageExtension
 import com.microsoft.identity.common.java.opentelemetry.OTelUtility
+import com.microsoft.identity.common.java.opentelemetry.SpanExtension
 import com.microsoft.identity.common.java.opentelemetry.SpanName
 import com.microsoft.identity.common.logging.Logger
-import io.opentelemetry.api.baggage.Baggage
 import io.opentelemetry.api.common.Attributes
 import io.opentelemetry.api.trace.Span
 import io.opentelemetry.context.Context
@@ -46,7 +47,7 @@ internal class ComplianceRemediationTelemetry(
 ) {
     private val requestContext = (activity as? AuthorizationActivity)?.otelContext ?: Context.root()
     private val requestParent = (activity as? AuthorizationActivity)?.spanContext
-        ?: Span.fromContext(requestContext).spanContext
+        ?: SpanExtension.fromContext(requestContext).spanContext
     private var attempt: Attempt? = null
     private var recordingAttempt: Attempt? = null
     @Volatile
@@ -65,7 +66,7 @@ internal class ComplianceRemediationTelemetry(
         val current = Attempt()
         attempt = current
         recordSafely {
-            val baggage = Baggage.fromContext(requestContext)
+            val baggage = BaggageExtension.fromContext(requestContext)
             requestContext.makeCurrent().use {
                 current.span = OTelUtility.createSpanFromParent(
                     SpanName.ComplianceRemediation.name, requestParent,
