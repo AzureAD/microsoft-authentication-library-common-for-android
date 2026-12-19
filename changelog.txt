@@ -12,6 +12,24 @@ Version 0.0.99-RC1
 - [MINOR] Enforce direct Android log checks for Common production sources.
 - [MINOR] Route Common production Android logs through existing loggers.
 - [MINOR] Add Samsung Internet Browser signing identities to AppRegistry behind default-off EnableSamsungBrowserSso, Fixes AB#3825751
+- [MINOR] Add Broker WebView compliance remediation return, Fixes AB#3763672 (#3400)
+- [MINOR] Support status-only HTTP responses for MFA deletion, Fixes AB#3843918 (#3408)
+- [PATCH] [LabApiUtilities] Support runtime PKCS#12 cert password resolution, Fixes AB#3855323 (#3405)
+- [PATCH] Retire flight: ExposeCcsRequestIdInTokenResponse (Fixes AB#3855137) (#3404)
+- [PATCH] Retire flight: EnableAmApiWorkProfileExtraQueryParameters (Fixes AB#3852162) (#3399)
+- [PATCH] Scope Common4j coverage gate to changed files (Fixes AB#3851611) (#3395)
+- [PATCH] Fix covered-code deletion false positives in coverage gate (Fixes AB#3848946) (#3392)
+- [MINOR] Retire flight: EnableAuthTabForSwitchBrowser (Fixes AB#3848505) (#3391)
+- [PATCH] Add flighted cloud endpoint validation, Fixes AB#3824049 (#3381)
+- [MINOR] Enforce Common production logging convention, Fixes AB#3847245 (#3388)
+- [MINOR] Route direct Android logs through Common loggers, Fixes AB#3846209 (#3386)
+- [MINOR] Add native PSI recovery algorithm capability contract, Fixes AB#3845767 (#3385)
+- [MINOR] Omit refresh token records from broker account bundles, Fixes AB#3837369 (#3372)
+- [PATCH] [Bug fix] Correct Native Auth V2 MFA selection results, Fixes AB#3809168 (#3344)
+- [PATCH] Remove scopes and claims from Native Auth V2 token requests, fixes AB#3809042 (#3368)
+- [PATCH] Sanitize WebView SSL error diagnostics, Fixes AB#3828608 (#3366)
+- [MINOR] Add Samsung Browser SSO signing identities, Fixes AB#3825751 (#3360)
+- [MINOR] Add flight governance metadata and shared inventory (Fixes AB#3825810) (#3361)
 
 Version 25.1.1
 ----------
