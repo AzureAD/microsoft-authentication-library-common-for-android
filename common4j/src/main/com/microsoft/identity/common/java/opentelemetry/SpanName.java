@@ -25,6 +25,8 @@ package com.microsoft.identity.common.java.opentelemetry;
 public enum SpanName {
     AcquirePrtUsingBrt,
     AcquireTokenInteractive,
+    /** One compliance routing/remediation attempt under authorization; not token-success latency. */
+    ComplianceRemediation,
     AcquireTokenSilent,
     SetScopeForDMAgentForFoci,
     GetAccounts,
