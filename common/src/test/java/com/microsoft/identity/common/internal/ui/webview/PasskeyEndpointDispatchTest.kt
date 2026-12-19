@@ -218,7 +218,13 @@ class PasskeyEndpointDispatchTest {
         )
         verify(span).setStatus(StatusCode.ERROR)
         verify(span).end()
-        assertFalse(mockingDetails(callback).invocations.isEmpty())
+        val result = ArgumentCaptor.forClass(RawAuthorizationResult::class.java)
+        verify(callback).onChallengeResponseReceived(result.capture())
+        assertEquals(RawAuthorizationResult.ResultCode.NON_OAUTH_ERROR, result.value.resultCode)
+        assertEquals(
+            ClientException.PASSKEY_PROTOCOL_REQUEST_PARSING_ERROR,
+            result.value.exception?.errorCode
+        )
     }
 
     @Test
