@@ -78,12 +78,25 @@ data class FidoChallengeField<K>(private val field: FidoRequestField,
         @Throws(ClientException::class)
         fun throwIfInvalidSubmitUrl(field: FidoRequestField, value: String?): String {
             val submitUrl = throwIfInvalidRequiredParameter(field, value)
-            try {
-                URL(submitUrl)
-            } catch (e : MalformedURLException) {
+            if (!isWellFormedSubmitUrl(submitUrl)) {
                 throw ClientException(ClientException.PASSKEY_PROTOCOL_REQUEST_PARSING_ERROR, "submitUrl value is malformed.")
             }
             return submitUrl
+        }
+
+        /**
+         * Returns the submit value if it passes legacy field validation, or null if invalid.
+         * Unlike [getOrThrow], inspection does not construct exceptions that emit error telemetry.
+         * The challenge handler remains responsible for legacy validation and error reporting.
+         */
+        internal fun inspectSubmitUrl(field: FidoChallengeField<String>): String? =
+            field.value?.takeIf { it.isNotBlank() && isWellFormedSubmitUrl(it) }
+
+        private fun isWellFormedSubmitUrl(value: String): Boolean = try {
+            URL(value)
+            true
+        } catch (exception: MalformedURLException) {
+            false
         }
 
         /**
