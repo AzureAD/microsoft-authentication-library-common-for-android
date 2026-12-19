@@ -1,5 +1,8 @@
 vNext
 ----------
+
+Version 0.0.99-RC1
+----------
 - [MINOR] Allow UrlConnectionHttpClient callers to skip response bodies and return only status and headers, Fixes AB#3843918
 - [PATCH] Retire the ExposeCcsRequestIdInTokenResponse flight; the xms-ccs-requestid header value is always exposed in token response extra parameters, Fixes AB#3855137
 - [PATCH] Retire the EnableAmApiWorkProfileExtraQueryParameters flight; Microsoft authorization requests always carry x-client-MN, x-client-ReleaseOS and x-client-WPAvailable and platform initialization always detects work-profile availability, Fixes AB#3852162
