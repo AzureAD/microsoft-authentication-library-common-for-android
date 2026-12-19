@@ -611,7 +611,19 @@ public enum CommonFlight implements IFlightConfig {
             owner = "abhpathak",
             type = FlagType.KILL_SWITCH,
             premortem = "docs/premortem/ENABLE_AUTH_APP_AVAILABILITY_CONSUMER-Premortem.md")
-    ENABLE_AUTH_APP_AVAILABILITY_CONSUMER("EnableAuthAppAvailabilityConsumer", false);
+    ENABLE_AUTH_APP_AVAILABILITY_CONSUMER("EnableAuthAppAvailabilityConsumer", false),
+
+    /**
+     * TEMPORARY default-off switch for the Authenticator restore-state lookup behind the
+     * old-phone guidance shown before an embedded WebView. When off, no Authenticator IPC is
+     * performed. Independent of {@link #ENABLE_AUTH_APP_AVAILABILITY_CONSUMER} and of Broker's
+     * EnableAuthAppRestoreGuidanceBrokered. Retired when AuthUX PBI 3825572 ships.
+     */
+    @FlightMeta(
+            owner = "abhpathak",
+            type = FlagType.RELEASE,
+            premortem = "docs/premortem/ENABLE_AUTH_APP_RESTORE_GUIDANCE-Premortem.md")
+    ENABLE_AUTH_APP_RESTORE_GUIDANCE("EnableAuthAppRestoreGuidance", false);
 
     private String key;
     private Object defaultValue;

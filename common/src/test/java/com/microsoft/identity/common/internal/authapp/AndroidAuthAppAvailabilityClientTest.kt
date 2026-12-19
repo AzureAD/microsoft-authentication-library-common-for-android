@@ -14,7 +14,17 @@ import android.net.Uri
 import android.os.Bundle
 import android.os.CancellationSignal
 import com.microsoft.identity.common.adal.internal.AuthenticationConstants.Broker.AZURE_AUTHENTICATOR_APP_PACKAGE_NAME
+import com.microsoft.identity.common.internal.authapp.FakeAuthAppProvider.Companion.row
 import com.microsoft.identity.common.internal.broker.IBrokerValidator
+import com.microsoft.identity.common.java.authapp.AuthAppRestoreLookupOutcome
+import com.microsoft.identity.common.java.authapp.AuthAppRestoreLookupOutcome.ERROR
+import com.microsoft.identity.common.java.authapp.AuthAppRestoreLookupOutcome.FIELDS_UNSUPPORTED
+import com.microsoft.identity.common.java.authapp.AuthAppRestoreLookupOutcome.NEEDS_RESTORE
+import com.microsoft.identity.common.java.authapp.AuthAppRestoreLookupOutcome.NOT_NEEDED
+import com.microsoft.identity.common.java.authapp.AuthAppRestoreLookupOutcome.NO_MATCH
+import com.microsoft.identity.common.java.authapp.AuthAppRestoreLookupOutcome.PROVIDER_UNAVAILABLE
+import com.microsoft.identity.common.java.authapp.AuthAppRestoreLookupOutcome.TIMEOUT
+import com.microsoft.identity.common.java.authapp.AuthAppRestoreLookupResult
 import kotlinx.coroutines.runBlocking
 import org.junit.Assert.assertEquals
 import org.junit.Assert.assertTrue
@@ -320,6 +330,33 @@ class AndroidAuthAppAvailabilityClientTest {
 
     @Test
     @Config(sdk = [28])
+    fun query_workOnePathSendsNoFieldsAndKeepsStrictTwoColumnSchema(): Unit = runBlocking {
+        val provider = FakeAuthAppProvider()
+        provider.respondWith(
+            rows = listOf(arrayOf("user@contoso.com", "AVAILABLE")),
+            columns = arrayOf("upn", "state"),
+            fields = null
+        )
+        val workOneClient = restoreClient(provider)
+
+        val oneAccount = workOneClient.query("user@contoso.com")
+        workOneClient.query(null)
+
+        assertEquals("\"user%40contoso.com\"", (oneAccount as AvailabilityResult.Header).value)
+        assertEquals(setOf("scope", "attempt_id", "upn"), provider.requests[0].keySet())
+        assertEquals(setOf("scope", "attempt_id"), provider.requests[1].keySet())
+
+        provider.respondWith(rows = listOf(row(needsRestore = 1, isPasskey = 1)))
+        val restoreShaped = workOneClient.query("user@contoso.com")
+        assertEquals(
+            AvailabilityOutcome.INVALID_RESPONSE,
+            (restoreShaped as AvailabilityResult.Omitted).outcome
+        )
+        Unit
+    }
+
+    @Test
+    @Config(sdk = [28])
     fun query_hintContainsPercent_escapesItSoProviderDecodesTheSameAccount(): Unit = runBlocking {
         val sentUpns = mutableListOf<String?>()
         val queryClient = trustedProviderClient { arguments ->
@@ -459,6 +496,294 @@ class AndroidAuthAppAvailabilityClientTest {
                 putString("scope", arguments.getString("scope"))
             }
         }
+
+    @Test
+    @Config(sdk = [28])
+    fun queryRestore_requestsRestoreFieldsForOneAccountAndParsesTheRow(): Unit = runBlocking {
+        val provider = FakeAuthAppProvider()
+        provider.respondWith(rows = listOf(row(needsRestore = 1, isPasskey = 1)))
+
+        val result = restoreClient(provider).queryRestore("user@contoso.com")
+
+        assertEquals(AuthAppRestoreLookupResult(NEEDS_RESTORE, true), result)
+        val request = provider.requests.single()
+        assertEquals(setOf("scope", "attempt_id", "upn", "fields"), request.keySet())
+        assertEquals("one", request.getString("scope"))
+        assertEquals("user@contoso.com", request.getString("upn"))
+        assertEquals("restore", request.getString("fields"))
+        Unit
+    }
+
+    @Test
+    @Config(sdk = [28])
+    fun queryRestore_failsOpenWhenProviderIsAbsentUnverifiedOrFailing(): Unit = runBlocking {
+        val absent = FakeAuthAppProvider(providerPackage = null)
+        val foreign = FakeAuthAppProvider(providerPackage = "com.attacker.provider")
+        val differentCase = FakeAuthAppProvider(providerPackage = AZURE_AUTHENTICATOR_APP_PACKAGE_NAME.uppercase())
+        val unverified = FakeAuthAppProvider(verified = false)
+        val nullCursor = FakeAuthAppProvider().also { it.respond { null } }
+        val rejected = FakeAuthAppProvider().also { it.respond { throw SecurityException("rejected") } }
+        val failing = FakeAuthAppProvider().also { it.respond { throw IllegalStateException("boom") } }
+
+        assertEquals(PROVIDER_UNAVAILABLE, restoreOutcome(absent))
+        assertEquals(PROVIDER_UNAVAILABLE, restoreOutcome(foreign))
+        assertEquals(PROVIDER_UNAVAILABLE, restoreOutcome(differentCase))
+        assertEquals(PROVIDER_UNAVAILABLE, restoreOutcome(unverified))
+        assertEquals(ERROR, restoreOutcome(nullCursor))
+        assertEquals(ERROR, restoreOutcome(rejected))
+        assertEquals(ERROR, restoreOutcome(failing))
+        listOf(absent, foreign, differentCase, unverified).forEach {
+            verify(it.contentResolver, never()).query(
+                any(Uri::class.java),
+                isNull(Array<String>::class.java),
+                any(Bundle::class.java),
+                any(CancellationSignal::class.java)
+            )
+        }
+        Unit
+    }
+
+    @Test
+    @Config(sdk = [28])
+    fun queryRestore_timesOutWhenProviderBlocksAndReleasesItsPermit(): Unit = runBlocking {
+        val provider = FakeAuthAppProvider()
+        val permits = Semaphore(1)
+        val enteredProvider = CountDownLatch(1)
+        val releaseProvider = CountDownLatch(1)
+        provider.respond {
+            enteredProvider.countDown()
+            releaseProvider.await(5, TimeUnit.SECONDS)
+            null
+        }
+        val blockedClient = AndroidAuthAppAvailabilityClient(
+            provider.context,
+            provider.validator,
+            timeoutMs = 200L,
+            permits = permits
+        )
+
+        try {
+            assertEquals(
+                AuthAppRestoreLookupResult(TIMEOUT, false),
+                blockedClient.queryRestore("user@contoso.com")
+            )
+            assertTrue(enteredProvider.await(5, TimeUnit.SECONDS))
+            assertEquals(
+                AuthAppRestoreLookupResult(TIMEOUT, false),
+                blockedClient.queryRestore("user@contoso.com")
+            )
+            assertEquals(1, provider.requests.size)
+        } finally {
+            releaseProvider.countDown()
+            val deadline = System.nanoTime() + TimeUnit.SECONDS.toNanos(5)
+            while (permits.availablePermits() == 0 && System.nanoTime() < deadline) {
+                Thread.sleep(10)
+            }
+        }
+        assertEquals(1, permits.availablePermits())
+    }
+
+    @Test
+    fun parseRestore_onlyIntegerOneIsAConfirmedPasskeyAndOnlyWhenRestoreIsNeeded() {
+        val passkeyValues = listOf<Pair<Any?, Boolean>>(
+            1 to true,
+            1L to true,
+            0 to false,
+            null to false,
+            2 to false,
+            "1" to false,
+            1.0 to false,
+            byteArrayOf(1) to false,
+            true to false
+        )
+
+        passkeyValues.forEach { (value, expected) ->
+            assertEquals(
+                "is_passkey=$value",
+                AuthAppRestoreLookupResult(NEEDS_RESTORE, expected),
+                parseRestore(listOf(row(needsRestore = 1, isPasskey = value)))
+            )
+        }
+        assertEquals(
+            AuthAppRestoreLookupResult(NOT_NEEDED, false),
+            parseRestore(listOf(row(needsRestore = 0, isPasskey = 1)))
+        )
+    }
+
+    @Test
+    fun parseRestore_nullOrMalformedNeedsRestoreIsAnError() {
+        listOf<Any?>(null, 2, -1, "1", 1.0, byteArrayOf(1)).forEach { value ->
+            assertEquals(
+                "needs_restore=$value",
+                AuthAppRestoreLookupResult(ERROR, false),
+                parseRestore(listOf(row(needsRestore = value, isPasskey = 1)))
+            )
+        }
+    }
+
+    @Test
+    fun parseRestore_legacyOrFieldlessResponsesAreUnsupported() {
+        val legacyRow = arrayOf<Any?>("user@contoso.com", "AVAILABLE")
+        val unsupported = AuthAppRestoreLookupResult(FIELDS_UNSUPPORTED, false)
+
+        assertEquals(
+            unsupported,
+            parseRestore(listOf(legacyRow), columns = arrayOf("upn", "state"), fields = null)
+        )
+        assertEquals(
+            unsupported,
+            parseRestore(listOf(legacyRow), columns = arrayOf("upn", "state"))
+        )
+        assertEquals(
+            unsupported,
+            parseRestore(listOf(row(needsRestore = 1, isPasskey = 1)), fields = null)
+        )
+        assertEquals(
+            unsupported,
+            parseRestore(listOf(row(needsRestore = 1, isPasskey = 1)), fields = "other")
+        )
+    }
+
+    @Test
+    fun parseRestore_readsColumnsByNameAndNormalizesTheRowUpn() {
+        val reordered = arrayOf("is_passkey", "needs_restore", "state", "upn")
+
+        val result = parseRestore(
+            rows = listOf(arrayOf<Any?>(1, 1, "UNKNOWN", "USER@Contoso.com")),
+            columns = reordered
+        )
+
+        assertEquals(AuthAppRestoreLookupResult(NEEDS_RESTORE, true), result)
+    }
+
+    @Test
+    fun parseRestore_aMismatchedEmptyOrAmbiguousResponseIsNoMatch() {
+        val noMatch = AuthAppRestoreLookupResult(NO_MATCH, false)
+
+        assertEquals(noMatch, parseRestore(emptyList()))
+        assertEquals(
+            noMatch,
+            parseRestore(listOf(row(upn = "user+alias@contoso.com", needsRestore = 1, isPasskey = 1)))
+        )
+        assertEquals(
+            noMatch,
+            parseRestore(
+                listOf(
+                    row(needsRestore = 1, isPasskey = 1),
+                    row(needsRestore = 1, isPasskey = 1)
+                )
+            )
+        )
+    }
+
+    @Test
+    fun parseRestore_honorsAPartialAssessmentBecauseRestoreFieldsAreIndependentOfCompleteness() {
+        // Authenticator answers an unfinished availability read (complete=false, state UNKNOWN) with restore columns.
+        val partialRestore = arrayOf<Any?>("user@contoso.com", "UNKNOWN", 1, 1)
+        val partialNotNeeded = arrayOf<Any?>("user@contoso.com", "UNKNOWN", 0, 0)
+        val partialUnknown = arrayOf<Any?>("user@contoso.com", "UNKNOWN", null, null)
+
+        assertEquals(
+            AuthAppRestoreLookupResult(NEEDS_RESTORE, true),
+            parseRestore(listOf(partialRestore), complete = false)
+        )
+        assertEquals(
+            AuthAppRestoreLookupResult(NOT_NEEDED, false),
+            parseRestore(listOf(partialNotNeeded), complete = false)
+        )
+        assertEquals(
+            AuthAppRestoreLookupResult(ERROR, false),
+            parseRestore(listOf(partialUnknown), complete = false)
+        )
+        assertEquals(
+            AuthAppRestoreLookupResult(FIELDS_UNSUPPORTED, false),
+            parseRestore(
+                listOf(arrayOf<Any?>("user@contoso.com", "UNKNOWN")),
+                columns = arrayOf("upn", "state"),
+                complete = false,
+                fields = null
+            )
+        )
+    }
+
+    @Test
+    fun parseRestore_aRowWithNoLocalAccountIsNotNeeded() {
+        // Authenticator always returns the one requested row for scope=one, with both flags false when unknown locally.
+        assertEquals(
+            AuthAppRestoreLookupResult(NOT_NEEDED, false),
+            parseRestore(listOf(arrayOf<Any?>("user@contoso.com", "UNAVAILABLE", 0, 0)))
+        )
+    }
+
+    @Test
+    fun parseRestore_rejectsInvalidEnvelopeSchemaStateAndTypes() {
+        val error = AuthAppRestoreLookupResult(ERROR, false)
+        val validRow = listOf(row(needsRestore = 1, isPasskey = 1))
+
+        assertEquals(AuthAppRestoreLookupResult(TIMEOUT, false), parseRestore(validRow, status = "TIMEOUT"))
+        listOf("DISABLED", "UNSUPPORTED", "REJECTED", "ERROR", "INVALID_REQUEST", "OTHER").forEach {
+            assertEquals(it, error, parseRestore(validRow, status = it))
+        }
+        assertEquals(error, parseRestore(validRow, complete = null))
+        assertEquals(error, parseRestore(validRow, attemptId = "other-attempt"))
+        assertEquals(error, parseRestore(validRow, scope = "all"))
+        assertEquals(error, parseRestore(validRow, protocolVersion = 2))
+        assertEquals(
+            error,
+            parseRestore(
+                validRow,
+                columns = arrayOf("upn", "state", "needs_restore", "other")
+            )
+        )
+        assertEquals(
+            error,
+            parseRestore(
+                listOf(arrayOf<Any?>("user@contoso.com", "UNAVAILABLE", 1)),
+                columns = arrayOf("upn", "state", "needs_restore")
+            )
+        )
+        assertEquals(error, parseRestore(listOf(arrayOf<Any?>("user@contoso.com", "PARTIAL", 1, 1))))
+        assertEquals(error, parseRestore(listOf(arrayOf<Any?>(null, "UNAVAILABLE", 1, 1))))
+        assertEquals(error, parseRestore(listOf(arrayOf<Any?>("user@contoso.com", 7, 1, 1))))
+    }
+
+    private fun restoreClient(provider: FakeAuthAppProvider) = AndroidAuthAppAvailabilityClient(
+        provider.context,
+        provider.validator,
+        permits = Semaphore(1)
+    )
+
+    private suspend fun restoreOutcome(provider: FakeAuthAppProvider): AuthAppRestoreLookupOutcome {
+        val result = restoreClient(provider).queryRestore("user@contoso.com")
+        assertEquals(false, result.isPasskey)
+        return result.outcome
+    }
+
+    private fun parseRestore(
+        rows: List<Array<Any?>>,
+        columns: Array<String> = FakeAuthAppProvider.RESTORE_COLUMNS,
+        attemptId: String = "attempt-1",
+        scope: String = "one",
+        status: String = "OK",
+        complete: Boolean? = true,
+        protocolVersion: Int = 1,
+        fields: String? = "restore"
+    ): AuthAppRestoreLookupResult {
+        val extras = Bundle().apply {
+            putInt("protocol_version", protocolVersion)
+            putString("attempt_id", attemptId)
+            putString("scope", scope)
+            putString("status", status)
+            if (complete != null) putBoolean("complete", complete)
+            if (fields != null) putString("fields", fields)
+        }
+        return client.parseRestore(
+            FakeAuthAppProvider.cursor(rows, columns, extras),
+            "attempt-1",
+            "user@contoso.com",
+            CancellationSignal()
+        )
+    }
 
     private fun parse(
         rows: List<Array<String>>,
