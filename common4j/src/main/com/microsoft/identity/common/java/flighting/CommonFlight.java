@@ -254,6 +254,22 @@ public enum CommonFlight implements IFlightConfig {
             "EnableNativeDeviceCaManagementAppHandoff",
             true),
 
+    /** Enables return from compliance remediation to pending Broker authorization. */
+    @FlightMeta(
+            owner = "prsaminathan",
+            type = FlagType.RELEASE,
+            premortem = "docs/premortem/ENABLE_COMPLIANCE_REMEDIATION_RETURN-Premortem.md")
+    ENABLE_COMPLIANCE_REMEDIATION_RETURN("EnableComplianceRemediationReturn", false),
+
+    /** Enables msauth compliance remediation return when the master flight is enabled. */
+    @FlightMeta(
+            owner = "prsaminathan",
+            type = FlagType.RELEASE,
+            premortem = "docs/premortem/ENABLE_COMPLIANCE_REMEDIATION_RETURN-Premortem.md")
+    ENABLE_MSAUTH_COMPLIANCE_REMEDIATION_RETURN(
+            "EnableMsauthComplianceRemediationReturn",
+            false),
+
     /**
      * Flight to enable the WebView flow to not cancel and preserve WebView flow on SSL errors.
      * The web resource running into SSL will itself not be loaded.

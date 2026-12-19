@@ -17,8 +17,12 @@ import com.microsoft.identity.common.adal.internal.AuthenticationConstants.Broke
 import com.microsoft.identity.common.adal.internal.AuthenticationConstants.Broker.IPPHONE_APP_PACKAGE_NAME
 import com.microsoft.identity.common.adal.internal.AuthenticationConstants.Broker.IPPHONE_APP_SHA512_RELEASE_SIGNATURE
 import com.microsoft.identity.common.internal.broker.PackageHelper
+import com.microsoft.identity.common.internal.platform.DeviceManagementAppResolver
 import com.microsoft.identity.common.java.flighting.CommonFlight
+import com.microsoft.identity.common.java.opentelemetry.AttributeName
+import com.microsoft.identity.common.java.opentelemetry.SpanExtension
 import com.microsoft.identity.common.java.telemetry.OnboardingTelemetryConstants.STEP_MDM_ENROLLMENT_STARTED
+import io.opentelemetry.api.trace.Span
 import org.junit.Assert.assertEquals
 import org.junit.Assert.assertNull
 import org.junit.Assert.assertSame
@@ -396,6 +400,42 @@ class DeviceCaRequestRouterTest {
             .resolveDeviceManagementAppPackage()
 
         assertNull(result)
+    }
+
+    @Test
+    fun resolveDeviceManagementAppPackage_preservesOwnerTelemetryWithOnePolicyLookup() {
+        val expectedTelemetry = mapOf(
+            DeviceManagementAppResolver.Owner.COMPANY_PORTAL_PROFILE to "company_portal_profile_owner",
+            DeviceManagementAppResolver.Owner.GOOGLE_DPC_PROFILE to "google_dpc_profile_owner",
+            DeviceManagementAppResolver.Owner.GOOGLE_DPC_DEVICE to "google_dpc_device_owner",
+            DeviceManagementAppResolver.Owner.DEVICE_POLICY_MANAGER_UNAVAILABLE to "device_policy_manager_unavailable",
+            DeviceManagementAppResolver.Owner.NONE to "none",
+        )
+        for ((owner, telemetryValue) in expectedTelemetry) {
+            val mockActivity = mock(Activity::class.java)
+            val policies = mock(DevicePolicyManager::class.java)
+            if (owner != DeviceManagementAppResolver.Owner.DEVICE_POLICY_MANAGER_UNAVAILABLE) {
+                doReturn(policies).`when`(mockActivity).getSystemService(Activity.DEVICE_POLICY_SERVICE)
+            }
+            when (owner) {
+                DeviceManagementAppResolver.Owner.COMPANY_PORTAL_PROFILE ->
+                    doReturn(true).`when`(policies).isProfileOwnerApp(COMPANY_PORTAL_APP_PACKAGE_NAME)
+                DeviceManagementAppResolver.Owner.GOOGLE_DPC_PROFILE ->
+                    doReturn(true).`when`(policies).isProfileOwnerApp(GOOGLE_DPC_PACKAGE_NAME)
+                DeviceManagementAppResolver.Owner.GOOGLE_DPC_DEVICE ->
+                    doReturn(true).`when`(policies).isDeviceOwnerApp(GOOGLE_DPC_PACKAGE_NAME)
+                else -> Unit
+            }
+            val span = mock(Span::class.java)
+            mockStatic(SpanExtension::class.java).use { spans ->
+                spans.`when`<Span> { SpanExtension.current() }.thenReturn(span)
+
+                DeviceCaRequestRouter(TestHost(mockActivity)).resolveDeviceManagementAppPackage()
+
+                verify(span).setAttribute(AttributeName.device_ca_management_owner.name, telemetryValue)
+                verify(mockActivity).getSystemService(Activity.DEVICE_POLICY_SERVICE)
+            }
+        }
     }
 
     @Test
