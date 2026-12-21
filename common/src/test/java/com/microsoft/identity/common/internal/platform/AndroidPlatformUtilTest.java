@@ -35,6 +35,8 @@ import android.content.pm.Signature;
 import androidx.test.core.app.ApplicationProvider;
 
 import com.microsoft.identity.common.BuildConfig;
+import com.microsoft.identity.common.adal.internal.AuthenticationConstants;
+import com.microsoft.identity.common.internal.broker.BrokerData;
 import com.microsoft.identity.common.internal.broker.PackageHelper;
 import com.microsoft.identity.common.java.constants.FidoConstants;
 import com.microsoft.identity.common.java.exception.ClientException;
@@ -44,6 +46,7 @@ import com.microsoft.identity.common.java.opentelemetry.AttributeName;
 import org.junit.Test;
 import org.junit.Assume;
 import org.mockito.Mockito;
+import org.mockito.MockedConstruction;
 import org.junit.runner.RunWith;
 import org.robolectric.RobolectricTestRunner;
 import org.robolectric.Shadows;
@@ -236,6 +239,32 @@ public class AndroidPlatformUtilTest {
             Mockito.verify(span).setAttribute(AttributeName.redirect_validation_result.name(), entry[1]);
             Mockito.verify(span).setAttribute(AttributeName.redirect_uri_redacted.name(), !match);
         }
+    }
+
+    @Test
+    @Config(sdk = 26)
+    public void redirectDiagnostics_trustedAuthenticatorAliasIsAcceptedButWithheld() throws ClientException {
+        Assume.assumeFalse(BuildConfig.bypassRedirectUriCheck);
+        final String packageName = AuthenticationConstants.Broker.AZURE_AUTHENTICATOR_APP_PACKAGE_NAME;
+        final String supplied = AuthenticationConstants.Broker.BROKER_REDIRECT_URI;
+        shadowPackageManager().setPackagesForUid(OWNER_UID, packageName);
+        final String signatureDigest = "synthetic-signature-digest";
+        final String expected = PackageHelper.getBrokerRedirectUrl(packageName, signatureDigest);
+        final Span span = Mockito.mock(Span.class, Mockito.CALLS_REAL_METHODS);
+        try (final MockedConstruction<PackageHelper> ignored = Mockito.mockConstruction(
+                PackageHelper.class, (helper, context) -> {
+                    Mockito.when(helper.getSha1SignatureForPackage(packageName)).thenReturn(signatureDigest);
+                    Mockito.when(helper.getSha512SignatureForPackage(packageName)).thenReturn(
+                            BrokerData.getProdMicrosoftAuthenticator().getSigningCertificateThumbprint());
+                });
+             final Scope scope = span.makeCurrent()) {
+            assertTrue(platformUtil().isValidCallingApp(supplied, packageName, OWNER_UID, true));
+        }
+        Mockito.verify(span).setAttribute(AttributeName.redirect_validation_result.name(), "broker_redirect_match");
+        Mockito.verify(span).setAttribute(AttributeName.expected_redirect_uri.name(), expected);
+        Mockito.verify(span).setAttribute(AttributeName.redirect_uri_redacted.name(), true);
+        Mockito.verify(span, Mockito.never()).setAttribute(
+                Mockito.eq(AttributeName.redirect_uri.name()), Mockito.anyString());
     }
 
     @Test
