@@ -218,6 +218,7 @@ public class AndroidPlatformUtilTest {
                 expected.substring(0, expected.lastIndexOf('/') + 1) + "AAAAAAAAAAAAAAAAAAAAAAAAAAA%3D";
         final String[][] cases = {
                 {expected, "match"},
+                {expected.toUpperCase(java.util.Locale.ROOT), "match"},
                 {expected.replace(OWNED_PACKAGE, OTHER_PACKAGE), "package_component_mismatch"},
                 {differentCertificate, "certificate_component_mismatch"},
                 {expected.replace("%3D", "="), "representation_mismatch"}
