@@ -104,6 +104,26 @@ public interface IPlatformUtil {
     }
 
     /**
+     * Validates caller ownership and optionally records redirect comparison diagnostics on the
+     * current span. Android records the expected native URI, a bounded comparison result, and the
+     * supplied URI only if it has native package/certificate form without query or fragment data.
+     * Platforms without diagnostic support retain the existing validation behavior.
+     *
+     * @param redirectUri the supplied redirect URI
+     * @param packageName the caller package
+     * @param callingUid the OS-attested caller uid
+     * @param recordRedirectUriValidation whether to record comparison diagnostics
+     * @return whether the caller owns the redirect URI
+     * @throws ClientException if caller ownership validation fails
+     */
+    default boolean isValidCallingApp(@NonNull final String redirectUri,
+                                      @NonNull final String packageName,
+                                      final int callingUid,
+                                      final boolean recordRedirectUriValidation) throws ClientException {
+        return isValidCallingApp(redirectUri, packageName, callingUid);
+    }
+
+    /**
      * Validates that the calling uid belongs to an acceptable app for web apps.
      *
      * @param callingUid the calling uid to validate
