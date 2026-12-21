@@ -3,6 +3,7 @@
 
 package com.microsoft.identity.common.internal.authapp
 
+import android.annotation.SuppressLint
 import android.content.Context
 import android.os.Build
 import android.os.Looper
@@ -75,7 +76,10 @@ class AuthAppAvailabilityHelper internal constructor(
                 return null
             }
 
-            return when (val result = runBlocking { client.query(destination.upn) }) {
+            // eligibleDestination() returns before this point when the injected sdkInt is below O.
+            @SuppressLint("NewApi")
+            val result = runBlocking { client.query(destination.upn) }
+            return when (result) {
                 is AvailabilityResult.Omitted -> {
                     outcome = result.outcome
                     null

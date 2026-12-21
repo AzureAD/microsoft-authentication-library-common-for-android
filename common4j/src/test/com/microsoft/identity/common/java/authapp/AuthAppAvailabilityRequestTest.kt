@@ -12,7 +12,7 @@ class AuthAppAvailabilityRequestTest {
     @Test
     fun localAvailability_isTransferredFromRequestOnlyOnce() {
         val request = MicrosoftStsAuthorizationRequest.Builder().build()
-        val availability = IAuthAppLocalAvailability { }
+        val availability = noOpAvailability()
 
         request.setAuthAppLocalAvailability(availability)
 
@@ -23,11 +23,16 @@ class AuthAppAvailabilityRequestTest {
     @Test
     fun settingNullClearsPendingAvailability() {
         val request = MicrosoftStsAuthorizationRequest.Builder().build()
-        val availability = IAuthAppLocalAvailability { }
+        val availability = noOpAvailability()
         request.setAuthAppLocalAvailability(availability)
 
         request.setAuthAppLocalAvailability(null)
 
         assertNull(request.takeAuthAppLocalAvailability())
     }
+
+    private fun noOpAvailability(): IAuthAppLocalAvailability =
+        object : IAuthAppLocalAvailability {
+            override fun reportAttachFailed() = Unit
+        }
 }
