@@ -213,12 +213,7 @@ public class AndroidPlatformUtil implements IPlatformUtil {
         final Uri supplied = Uri.parse(redirectUri);
         final String authority = supplied.getEncodedAuthority();
         final String path = supplied.getPath();
-        // Never export arbitrary caller-controlled URLs, identifiers, queries, or fragments.
-        final boolean safeToEmit = redirectUri.length() <= 512
-                && "msauth".equalsIgnoreCase(supplied.getScheme())
-                && authority != null && authority.matches("[A-Za-z0-9_]+(?:\\.[A-Za-z0-9_]+)*")
-                && path != null && path.matches("/[A-Za-z0-9+/]{27}=")
-                && supplied.getQuery() == null && supplied.getFragment() == null;
+        final boolean safeToEmit = isSafeToEmitRedirectUri(redirectUri, supplied);
         if (safeToEmit) {
             span.setAttribute(AttributeName.redirect_uri.name(), redirectUri);
         }
@@ -244,6 +239,18 @@ public class AndroidPlatformUtil implements IPlatformUtil {
             result = "representation_mismatch";
         }
         span.setAttribute(AttributeName.redirect_validation_result.name(), result);
+    }
+
+    private static boolean isSafeToEmitRedirectUri(@NonNull final String redirectUri,
+                                                   @NonNull final Uri supplied) {
+        final String authority = supplied.getEncodedAuthority();
+        final String path = supplied.getPath();
+        // Never export arbitrary caller-controlled URLs, identifiers, queries, or fragments.
+        return redirectUri.length() <= 512
+                && "msauth".equalsIgnoreCase(supplied.getScheme())
+                && authority != null && authority.matches("[A-Za-z0-9_]+(?:\\.[A-Za-z0-9_]+)*")
+                && path != null && path.matches("/[A-Za-z0-9+/]{27}=")
+                && supplied.getQuery() == null && supplied.getFragment() == null;
     }
 
     @Override
