@@ -32,15 +32,27 @@ import org.mockito.Mockito.verify
 import org.mockito.Mockito.`when`
 import org.robolectric.RobolectricTestRunner
 import org.robolectric.annotation.Config
+import java.net.URLDecoder
+import java.util.Locale
 import java.util.concurrent.CountDownLatch
 import java.util.concurrent.Semaphore
 import java.util.concurrent.TimeUnit
+import java.util.concurrent.atomic.AtomicInteger
 
 @RunWith(RobolectricTestRunner::class)
 class AndroidAuthAppAvailabilityClientTest {
     private val context = mock(Context::class.java)
     private val validator = mock(IBrokerValidator::class.java)
     private val client = AndroidAuthAppAvailabilityClient(context, validator)
+
+    /** Statuses Authenticator can send before validating the request, mapped to the outcome Common reports. */
+    private val unvalidatedStatuses = mapOf(
+        "REJECTED" to AvailabilityOutcome.REJECTED,
+        "DISABLED" to AvailabilityOutcome.PROVIDER_DISABLED,
+        "UNSUPPORTED" to AvailabilityOutcome.UNSUPPORTED,
+        "INVALID_REQUEST" to AvailabilityOutcome.PROVIDER_INVALID_REQUEST,
+        "ERROR" to AvailabilityOutcome.PROVIDER_ERROR
+    )
 
     @Test
     @Config(sdk = [28])
@@ -125,7 +137,7 @@ class AndroidAuthAppAvailabilityClientTest {
         try {
             val first = queryClient.query(null)
             assertEquals(
-                AvailabilityOutcome.TIMEOUT,
+                AvailabilityOutcome.PROVIDER_TIMEOUT,
                 (first as AvailabilityResult.Omitted).outcome
             )
             assertTrue(enteredProvider.await(5, TimeUnit.SECONDS))
@@ -150,6 +162,33 @@ class AndroidAuthAppAvailabilityClientTest {
             }
         }
         assertEquals(1, permits.availablePermits())
+    }
+
+    @Test
+    @Config(sdk = [28])
+    fun query_budgetExpiresBeforeReachingProvider_reportsLocalTimeout(): Unit = runBlocking {
+        val permits = Semaphore(1)
+        val releaseValidator = CountDownLatch(1)
+        val providerCalls = AtomicInteger()
+        val queryClient = trustedProviderClient(timeoutMs = 200L, permits = permits) {
+            providerCalls.incrementAndGet()
+            unvalidatedProviderCursor("DISABLED")
+        }
+        `when`(validator.isValidBrokerPackage(AZURE_AUTHENTICATOR_APP_PACKAGE_NAME)).thenAnswer {
+            releaseValidator.await(5, TimeUnit.SECONDS)
+            true
+        }
+
+        val result = try {
+            queryClient.query(null)
+        } finally {
+            releaseValidator.countDown()
+        }
+        // The abandoned worker returns its permit once it sees the cancelled signal, without calling Authenticator.
+        assertTrue(permits.tryAcquire(5, TimeUnit.SECONDS))
+
+        assertEquals(AvailabilityOutcome.TIMEOUT, (result as AvailabilityResult.Omitted).outcome)
+        assertEquals(0, providerCalls.get())
     }
 
     @Test
@@ -252,21 +291,182 @@ class AndroidAuthAppAvailabilityClientTest {
         )
     }
 
+    @Test
+    @Config(sdk = [28])
+    fun query_providerFlightDisabled_returnsProviderDisabledWithoutHeader(): Unit = runBlocking {
+        val queryClient = trustedProviderClient { unvalidatedProviderCursor("DISABLED") }
+
+        val allAccounts = queryClient.query(null)
+        val oneAccount = queryClient.query("user@contoso.com")
+
+        assertEquals(
+            AvailabilityOutcome.PROVIDER_DISABLED,
+            (allAccounts as AvailabilityResult.Omitted).outcome
+        )
+        assertEquals(
+            AvailabilityOutcome.PROVIDER_DISABLED,
+            (oneAccount as AvailabilityResult.Omitted).outcome
+        )
+    }
+
+    @Test
+    @Config(sdk = [28])
+    fun query_hintContainsPercent_escapesItSoProviderDecodesTheSameAccount(): Unit = runBlocking {
+        val sentUpns = mutableListOf<String?>()
+        val queryClient = trustedProviderClient { arguments ->
+            val sent = arguments.getString("upn")
+            sentUpns.add(sent)
+            // Mirrors Authenticator's UpnNormalizer.normalizeRequested: one percent-decode that keeps a literal '+'.
+            val decoded = URLDecoder.decode(checkNotNull(sent).replace("+", "%2B"), Charsets.UTF_8.name())
+            okProviderCursor(arguments, decoded.trim().lowercase(Locale.ROOT))
+        }
+
+        val percent = queryClient.query("a%41@contoso.com")
+        val plus = queryClient.query("first+tag@contoso.com")
+
+        assertEquals(listOf("a%2541@contoso.com", "first+tag@contoso.com"), sentUpns)
+        assertEquals("\"a%2541%40contoso.com\"", (percent as AvailabilityResult.Header).value)
+        assertEquals("\"first%2Btag%40contoso.com\"", (plus as AvailabilityResult.Header).value)
+    }
+
+    @Test
+    fun parse_unvalidatedStatusWithoutEchoedRequest_returnsProviderOutcome() {
+        unvalidatedStatuses.forEach { (status, outcome) ->
+            val result = parse(rows = emptyList(), attemptId = null, scope = null, complete = false, status = status)
+
+            assertEquals(status, outcome, (result as AvailabilityResult.Omitted).outcome)
+        }
+    }
+
+    @Test
+    fun parse_unvalidatedStatusWithoutEchoButMalformed_returnsInvalidResponse() {
+        unvalidatedStatuses.keys.forEach { status ->
+            fun unechoed(
+                rows: List<Array<String>> = emptyList(),
+                complete: Boolean = false,
+                protocolVersion: Int = 1
+            ) = parse(
+                rows = rows,
+                attemptId = null,
+                scope = null,
+                complete = complete,
+                status = status,
+                protocolVersion = protocolVersion
+            )
+            val malformed = listOf(
+                unechoed(rows = listOf(arrayOf("user@contoso.com", "AVAILABLE"))),
+                unechoed(complete = true),
+                unechoed(protocolVersion = 2),
+                parse(rows = emptyList(), scope = null, complete = false, status = status),
+                parse(rows = emptyList(), attemptId = null, complete = false, status = status)
+            )
+
+            malformed.forEach {
+                assertEquals(status, AvailabilityOutcome.INVALID_RESPONSE, (it as AvailabilityResult.Omitted).outcome)
+            }
+        }
+        val unknownStatus = parse(rows = emptyList(), attemptId = null, scope = null, complete = false, status = "PAUSED")
+        assertEquals(AvailabilityOutcome.INVALID_RESPONSE, (unknownStatus as AvailabilityResult.Omitted).outcome)
+    }
+
+    @Test
+    fun parse_unvalidatedStatusWithMismatchedRequest_returnsInvalidResponse() {
+        unvalidatedStatuses.keys.forEach { status ->
+            val wrongAttempt = parse(rows = emptyList(), attemptId = "other-attempt", complete = false, status = status)
+            val wrongScope = parse(rows = emptyList(), scope = "one", complete = false, status = status)
+
+            assertEquals(
+                status,
+                AvailabilityOutcome.INVALID_RESPONSE,
+                (wrongAttempt as AvailabilityResult.Omitted).outcome
+            )
+            assertEquals(
+                status,
+                AvailabilityOutcome.INVALID_RESPONSE,
+                (wrongScope as AvailabilityResult.Omitted).outcome
+            )
+        }
+    }
+
+    @Test
+    fun parse_validatedStatusWithoutEchoedRequest_returnsInvalidResponse() {
+        listOf("OK", "TIMEOUT").forEach { status ->
+            val result = parse(rows = emptyList(), attemptId = null, scope = null, complete = false, status = status)
+
+            assertEquals(AvailabilityOutcome.INVALID_RESPONSE, (result as AvailabilityResult.Omitted).outcome)
+        }
+    }
+
+    /**
+     * Returns a client whose provider resolves to the trusted Authenticator package and answers every query
+     * with [respond], which receives the query arguments.
+     */
+    private fun trustedProviderClient(
+        timeoutMs: Long = 1_000L,
+        permits: Semaphore = Semaphore(1),
+        respond: (Bundle) -> Cursor?
+    ): AndroidAuthAppAvailabilityClient {
+        val packageManager = mock(PackageManager::class.java)
+        val contentResolver = mock(ContentResolver::class.java)
+        val queryContext = mock(Context::class.java)
+        `when`(queryContext.packageManager).thenReturn(packageManager)
+        `when`(queryContext.contentResolver).thenReturn(contentResolver)
+        `when`(packageManager.resolveContentProvider(any(String::class.java), eq(0)))
+            .thenReturn(ProviderInfo().apply { packageName = AZURE_AUTHENTICATOR_APP_PACKAGE_NAME })
+        `when`(validator.isValidBrokerPackage(AZURE_AUTHENTICATOR_APP_PACKAGE_NAME)).thenReturn(true)
+        `when`(
+            contentResolver.query(
+                any(Uri::class.java),
+                isNull(Array<String>::class.java),
+                any(Bundle::class.java),
+                any(CancellationSignal::class.java)
+            )
+        ).thenAnswer { respond(it.getArgument(2)) }
+        return AndroidAuthAppAvailabilityClient(queryContext, validator, timeoutMs, permits)
+    }
+
+    /**
+     * Mirrors the cursor Authenticator returns before it validates request arguments, for example when its flight
+     * is off or the caller is rejected.
+     */
+    private fun unvalidatedProviderCursor(status: String): Cursor =
+        MatrixCursor(arrayOf("upn", "state"), 0).apply {
+            extras = Bundle().apply {
+                putInt("protocol_version", 1)
+                putString("status", status)
+                putBoolean("complete", false)
+            }
+        }
+
+    /** Mirrors a complete Authenticator answer that echoes the validated request and reports [upn] as available. */
+    private fun okProviderCursor(arguments: Bundle, upn: String): Cursor =
+        MatrixCursor(arrayOf("upn", "state"), 1).apply {
+            addRow(arrayOf<Any>(upn, "AVAILABLE"))
+            extras = Bundle().apply {
+                putInt("protocol_version", 1)
+                putString("status", "OK")
+                putBoolean("complete", true)
+                putString("attempt_id", arguments.getString("attempt_id"))
+                putString("scope", arguments.getString("scope"))
+            }
+        }
+
     private fun parse(
         rows: List<Array<String>>,
-        attemptId: String = "attempt-1",
-        scope: String = "all",
+        attemptId: String? = "attempt-1",
+        scope: String? = "all",
         complete: Boolean = true,
         status: String = "OK",
         columns: Array<String> = arrayOf("upn", "state"),
-        expectedUpn: String? = null
+        expectedUpn: String? = null,
+        protocolVersion: Int = 1
     ): AvailabilityResult {
         val matrix = MatrixCursor(columns)
         rows.forEach { matrix.addRow(it) }
         val extras = Bundle().apply {
-            putInt("protocol_version", 1)
-            putString("attempt_id", attemptId)
-            putString("scope", scope)
+            putInt("protocol_version", protocolVersion)
+            attemptId?.let { putString("attempt_id", it) }
+            scope?.let { putString("scope", it) }
             putString("status", status)
             putBoolean("complete", complete)
         }

@@ -19,6 +19,7 @@ import kotlinx.coroutines.withTimeoutOrNull
 import java.util.Locale
 import java.util.UUID
 import java.util.concurrent.Semaphore
+import java.util.concurrent.atomic.AtomicBoolean
 import kotlin.coroutines.EmptyCoroutineContext
 import kotlin.coroutines.resume
 
@@ -39,13 +40,17 @@ internal class AndroidAuthAppAvailabilityClient(
     }
 
     /**
-     * Queries one normalized UPN or all accounts. A blocked Binder call retains its permit until it
-     * returns, so additional calls fail fast rather than accumulating an unbounded worker queue.
+     * Queries one normalized UPN or all accounts within [timeoutMs] in total. When that budget runs out while
+     * Authenticator holds the request, the outcome is [AvailabilityOutcome.PROVIDER_TIMEOUT]; when it runs out
+     * before the request reaches Authenticator, or no worker is free, it is [AvailabilityOutcome.TIMEOUT].
+     * A blocked Binder call retains its permit until it returns, so additional calls fail fast rather than
+     * accumulating an unbounded worker queue.
      */
     @RequiresApi(Build.VERSION_CODES.O)
     suspend fun query(hint: String?): AvailabilityResult {
         if (!permits.tryAcquire()) return AvailabilityResult.Omitted(AvailabilityOutcome.TIMEOUT)
         var dispatched = false
+        val providerCalled = AtomicBoolean(false)
         try {
             return withTimeoutOrNull(timeoutMs) {
                 suspendCancellableCoroutine { continuation ->
@@ -54,7 +59,7 @@ internal class AndroidAuthAppAvailabilityClient(
                     Dispatchers.IO.dispatch(EmptyCoroutineContext) {
                         try {
                             if (continuation.isActive) {
-                                continuation.resume(queryOnWorker(hint, signal))
+                                continuation.resume(queryOnWorker(hint, signal, providerCalled))
                             }
                         } finally {
                             permits.release()
@@ -62,16 +67,22 @@ internal class AndroidAuthAppAvailabilityClient(
                     }
                     dispatched = true
                 }
-            } ?: AvailabilityResult.Omitted(AvailabilityOutcome.TIMEOUT)
+            } ?: AvailabilityResult.Omitted(
+                if (providerCalled.get()) AvailabilityOutcome.PROVIDER_TIMEOUT else AvailabilityOutcome.TIMEOUT
+            )
         } finally {
             if (!dispatched) permits.release()
         }
     }
 
     @RequiresApi(Build.VERSION_CODES.O)
-    private fun queryOnWorker(hint: String?, signal: CancellationSignal): AvailabilityResult {
+    private fun queryOnWorker(
+        hint: String?,
+        signal: CancellationSignal,
+        providerCalled: AtomicBoolean
+    ): AvailabilityResult {
         return try {
-            queryBlocking(hint, signal)
+            queryBlocking(hint, signal, providerCalled)
         } catch (_: SecurityException) {
             AvailabilityResult.Omitted(AvailabilityOutcome.REJECTED)
         } catch (e: CancellationException) {
@@ -82,7 +93,11 @@ internal class AndroidAuthAppAvailabilityClient(
     }
 
     @RequiresApi(Build.VERSION_CODES.O)
-    private fun queryBlocking(hint: String?, signal: CancellationSignal): AvailabilityResult {
+    private fun queryBlocking(
+        hint: String?,
+        signal: CancellationSignal,
+        providerCalled: AtomicBoolean
+    ): AvailabilityResult {
         val providerInfo = context.packageManager.resolveContentProvider(AUTHORITY, 0)
             ?: return AvailabilityResult.Omitted(AvailabilityOutcome.UNSUPPORTED)
         if (!providerInfo.packageName.equals(AZURE_AUTHENTICATOR_APP_PACKAGE_NAME, ignoreCase = true) ||
@@ -94,10 +109,12 @@ internal class AndroidAuthAppAvailabilityClient(
         val arguments = Bundle().apply {
             putString(ARG_SCOPE, scope)
             putString(ARG_ATTEMPT_ID, attemptId)
-            if (hint != null) putString(ARG_UPN, hint)
+            // The hint is already decoded from login_hint; Authenticator percent-decodes ARG_UPN once more.
+            if (hint != null) putString(ARG_UPN, hint.replace("%", "%25"))
         }
 
         signal.throwIfCanceled()
+        providerCalled.set(true)
         val cursor = try {
             context.contentResolver.query(ENDPOINT, null, arguments, signal)
         } catch (e: SecurityException) {
@@ -125,10 +142,13 @@ internal class AndroidAuthAppAvailabilityClient(
         val extras = cursor.extras
         if (extras.getInt(EXTRA_PROTOCOL_VERSION, -1) != PROTOCOL_VERSION) return invalidResponse
 
+        val status = extras.getString(EXTRA_STATUS)
         val echoedAttempt = extras.getString(ARG_ATTEMPT_ID)
-        if (echoedAttempt != attemptId || extras.getString(ARG_SCOPE) != scope) return invalidResponse
+        if ((echoedAttempt != attemptId || extras.getString(ARG_SCOPE) != scope) &&
+            !(status in UNVALIDATED_STATUSES && isUnechoedEmptyResponse(cursor, extras))
+        ) return invalidResponse
 
-        val providerFailure = when (extras.getString(EXTRA_STATUS)) {
+        val providerFailure = when (status) {
             STATUS_OK -> null
             STATUS_UNSUPPORTED -> AvailabilityOutcome.UNSUPPORTED
             STATUS_REJECTED -> AvailabilityOutcome.REJECTED
@@ -145,6 +165,20 @@ internal class AndroidAuthAppAvailabilityClient(
         if (!complete) return AvailabilityResult.Omitted(AvailabilityOutcome.INCOMPLETE)
 
         return readAccounts(cursor, expectedUpn, signal)
+    }
+
+    /**
+     * Authenticator echoes attempt_id and scope only after it has validated the request, so statuses it can send
+     * earlier (see [UNVALIDATED_STATUSES]) may omit both. Accept that only in the provider's exact shape: no echo
+     * keys, incomplete and no rows.
+     */
+    private fun isUnechoedEmptyResponse(cursor: Cursor, extras: Bundle): Boolean {
+        @Suppress("DEPRECATION")
+        val complete = extras[EXTRA_COMPLETE]
+        return !extras.containsKey(ARG_ATTEMPT_ID) &&
+            !extras.containsKey(ARG_SCOPE) &&
+            complete == false &&
+            cursor.count == 0
     }
 
     private fun readAccounts(cursor: Cursor, expectedUpn: String?, signal: CancellationSignal): AvailabilityResult {
@@ -209,6 +243,19 @@ internal class AndroidAuthAppAvailabilityClient(
         const val STATUS_ERROR = "ERROR"
         const val STATUS_INVALID_REQUEST = "INVALID_REQUEST"
         const val STATUS_TIMEOUT = "TIMEOUT"
+
+        /**
+         * Statuses Authenticator can return before validating the request: caller rejection, flight off, unsupported
+         * path, invalid arguments and unexpected failures. OK and TIMEOUT always follow validation.
+         */
+        val UNVALIDATED_STATUSES = setOf(
+            STATUS_REJECTED,
+            STATUS_DISABLED,
+            STATUS_UNSUPPORTED,
+            STATUS_INVALID_REQUEST,
+            STATUS_ERROR
+        )
+
         const val STATE_AVAILABLE = "AVAILABLE"
         const val STATE_UNKNOWN = "UNKNOWN"
         const val STATE_UNAVAILABLE = "UNAVAILABLE"

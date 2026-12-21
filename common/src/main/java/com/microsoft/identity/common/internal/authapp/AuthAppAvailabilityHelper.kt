@@ -213,7 +213,10 @@ internal object AuthAppAvailabilityRequestValidator {
         null
     }
 
-    private fun normalizeUpn(value: String): String? {
+    // Trim like Authenticator's provider so a padded hint still names its account;
+    // a whitespace-only hint trims to empty and stays rejected.
+    private fun normalizeUpn(rawValue: String): String? {
+        val value = rawValue.trim()
         val at = value.indexOf('@')
         if (value.length !in 3..MAX_UPN_LENGTH ||
             at <= 0 ||

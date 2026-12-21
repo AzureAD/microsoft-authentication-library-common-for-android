@@ -6,6 +6,7 @@ package com.microsoft.identity.common.internal.authapp
 import android.webkit.WebView
 import com.microsoft.identity.common.internal.ui.webview.AzureActiveDirectoryWebViewClient
 import com.microsoft.identity.common.java.opentelemetry.AttributeName
+import com.microsoft.identity.common.java.providers.microsoft.microsoftsts.MicrosoftStsAuthorizationRequest
 import io.opentelemetry.api.trace.Span
 import io.opentelemetry.api.trace.SpanContext
 import org.mockito.Mockito.mock
@@ -21,6 +22,7 @@ import org.junit.Assert.assertTrue
 import org.junit.Test
 import org.junit.runner.RunWith
 import org.robolectric.RobolectricTestRunner
+import java.net.URL
 import java.util.concurrent.CountDownLatch
 import java.util.concurrent.Executors
 import java.util.concurrent.TimeUnit
@@ -32,15 +34,15 @@ class AuthAppAvailabilityContractTest {
         val noHint = AuthAppAvailabilityRequestValidator.parse(
             "https://login.microsoftonline.com/common/oauth2/v2.0/authorize?prompt=select_account"
         )
-        val emptyHint = AuthAppAvailabilityRequestValidator.parse(
-            "https://login.microsoftonline.com/common/oauth2/authorize?login_hint="
-        )
+        val emptyHintUrl = "https://login.microsoftonline.com/common/oauth2/authorize?login_hint="
+        val emptyHint = AuthAppAvailabilityRequestValidator.parse(emptyHintUrl)
         val plusHint = AuthAppAvailabilityRequestValidator.parse(
             "https://login.microsoftonline.com/common/oauth2/v2.0/authorize?login_hint=User+Tag%40contoso.com"
         )
 
         assertNull(noHint?.upn)
-        assertNull(emptyHint?.upn)
+        // Add account sends login_hint= with no value; it must stay eligible and enumerate all accounts.
+        assertEquals(AuthAppAvailabilityDestination(emptyHintUrl, null), emptyHint)
         assertEquals("user+tag@contoso.com", plusHint?.upn)
         assertNull(AuthAppAvailabilityRequestValidator.parse(
             "https://login.microsoftonline.com/common/oauth2/authorize?login_hint=one%40contoso.com&LOGIN_HINT=two%40contoso.com"
@@ -60,9 +62,28 @@ class AuthAppAvailabilityContractTest {
             "https://login.microsoftonline.com/common/oauth2/authorize/extra",
             "https://login.microsoftonline.com/common/oauth2/authorize#fragment",
             "https://login.microsoftonline.com/common/oauth2/authorize?login_hint=user%ZZ%40contoso.com",
-            "https://login.microsoftonline.com/common/oauth2/authorize?login_hint=not-an-upn"
+            "https://login.microsoftonline.com/common/oauth2/authorize?login_hint=not-an-upn",
+            "https://login.microsoftonline.com/common/oauth2/authorize?login_hint=%20",
+            "https://login.microsoftonline.com/common/oauth2/authorize?login_hint=&login_hint=user%40contoso.com"
         ).forEach { url ->
             assertNull(url, AuthAppAvailabilityRequestValidator.parse(url))
+        }
+    }
+
+    @Test
+    fun parse_loginHintFromRequestBuilder_trimsPaddingAndTreatsEmptyAsAllAccounts() {
+        // Real apps reach the parser through Common's serializer; hand-written URLs hid the empty-hint bug.
+        mapOf<String?, String?>(
+            null to null,
+            "" to null,
+            " user@contoso.com" to "user@contoso.com",
+            "User@Contoso.com " to "user@contoso.com"
+        ).forEach { (hint, upn) ->
+            val url = authorizeUrl(hint)
+            assertEquals("hint=[$hint]", AuthAppAvailabilityDestination(url, upn), AuthAppAvailabilityRequestValidator.parse(url))
+        }
+        listOf(" ", "  ", "user @contoso.com").forEach { hint ->
+            assertNull("hint=[$hint]", AuthAppAvailabilityRequestValidator.parse(authorizeUrl(hint)))
         }
     }
 
@@ -242,4 +263,11 @@ class AuthAppAvailabilityContractTest {
 
     private fun upn(length: Int, prefix: String = "a"): String =
         prefix + "@" + "x".repeat(length - prefix.length - 1)
+
+    private fun authorizeUrl(loginHint: String?): String = MicrosoftStsAuthorizationRequest.Builder()
+        .setAuthority(URL("https://login.microsoftonline.com/organizations"))
+        .setLoginHint(loginHint)
+        .build()
+        .authorizationRequestAsHttpRequest
+        .toString()
 }

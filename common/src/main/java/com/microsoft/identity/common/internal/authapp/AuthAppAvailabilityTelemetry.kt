@@ -19,8 +19,13 @@ internal object AvailabilityOutcome {
     const val PROVIDER_DISABLED = "provider_disabled"
     const val PROVIDER_ERROR = "provider_error"
     const val PROVIDER_INVALID_REQUEST = "provider_invalid_request"
+
+    /** Authenticator held the request when the 1 s check budget ran out, or it reported its own TIMEOUT. */
     const val PROVIDER_TIMEOUT = "provider_timeout"
+
+    /** The 1 s check budget ran out before the request reached Authenticator, or no query worker was free. */
     const val TIMEOUT = "timeout"
+
     const val INCOMPLETE = "incomplete"
     const val INVALID_RESPONSE = "invalid_response"
     const val OVERSIZED = "oversized"
