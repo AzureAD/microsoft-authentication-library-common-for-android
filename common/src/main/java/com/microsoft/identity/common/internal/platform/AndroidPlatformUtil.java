@@ -142,8 +142,9 @@ public class AndroidPlatformUtil implements IPlatformUtil {
 
         if (BuildConfig.bypassRedirectUriCheck || isValidHubRedirectURIForNAATests(redirectUri)) {
             if (recordRedirectUriValidation) {
-                SpanExtension.current().setAttribute(
-                        AttributeName.redirect_validation_result.name(), "bypassed");
+                final Span span = SpanExtension.current();
+                span.setAttribute(AttributeName.redirect_validation_result.name(), "bypassed");
+                span.setAttribute(AttributeName.redirect_uri_redacted.name(), true);
             }
             Logger.warn(methodTag, "Bypassing RedirectUri Check. This should not be enabled in PROD. "+ redirectUri);
             return true;
@@ -213,20 +214,24 @@ public class AndroidPlatformUtil implements IPlatformUtil {
         final Uri supplied = Uri.parse(redirectUri);
         final String authority = supplied.getEncodedAuthority();
         final String path = supplied.getPath();
-        final boolean safeToEmit = isSafeToEmitRedirectUri(redirectUri, supplied);
+        final boolean safeToEmit = isSafeToEmitRedirectUri(redirectUri, expectedRedirectUri);
         if (safeToEmit) {
             span.setAttribute(AttributeName.redirect_uri.name(), redirectUri);
         }
         span.setAttribute(AttributeName.redirect_uri_redacted.name(), !safeToEmit);
-        span.setAttribute(AttributeName.expected_redirect_uri.name(), expectedRedirectUri);
+        if (!StringUtil.isNullOrEmpty(expectedRedirectUri)) {
+            span.setAttribute(AttributeName.expected_redirect_uri.name(), expectedRedirectUri);
+        }
 
         final String result;
         final Uri expected = Uri.parse(expectedRedirectUri);
-        if (valid) {
+        if (StringUtil.isNullOrEmpty(expectedRedirectUri)) {
+            result = "expected_redirect_unavailable";
+        } else if (StringUtil.isNullOrEmpty(redirectUri)) {
+            result = "missing_redirect";
+        } else if (valid) {
             result = StringUtil.equalsIgnoreCase(redirectUri, expectedRedirectUri)
                     ? "match" : "broker_redirect_match";
-        } else if (StringUtil.isNullOrEmpty(expectedRedirectUri)) {
-            result = "expected_redirect_unavailable";
         } else if (!StringUtil.equalsIgnoreCase(supplied.getScheme(), expected.getScheme())) {
             result = "scheme_mismatch";
         } else if (!StringUtil.equalsIgnoreCase(authority, expected.getEncodedAuthority())) {
@@ -242,15 +247,10 @@ public class AndroidPlatformUtil implements IPlatformUtil {
     }
 
     private static boolean isSafeToEmitRedirectUri(@NonNull final String redirectUri,
-                                                   @NonNull final Uri supplied) {
-        final String authority = supplied.getEncodedAuthority();
-        final String path = supplied.getPath();
-        // Never export arbitrary caller-controlled URLs, identifiers, queries, or fragments.
-        return redirectUri.length() <= 512
-                && "msauth".equalsIgnoreCase(supplied.getScheme())
-                && authority != null && authority.matches("[A-Za-z0-9_]+(?:\\.[A-Za-z0-9_]+)*")
-                && path != null && path.matches("/[A-Za-z0-9+/]{27}=")
-                && supplied.getQuery() == null && supplied.getFragment() == null;
+                                                   @NonNull final String expectedRedirectUri) {
+        // URI shape alone cannot establish that caller-controlled values are safe to export.
+        return !StringUtil.isNullOrEmpty(expectedRedirectUri)
+                && StringUtil.equalsIgnoreCase(redirectUri, expectedRedirectUri);
     }
 
     @Override

@@ -211,7 +211,7 @@ public class AndroidPlatformUtilTest {
 
     @Test
     @Config(sdk = 26)
-    public void redirectDiagnostics_captureExactOperandsWithoutChangingComparison() throws ClientException {
+    public void redirectDiagnostics_captureTrustedOperandsAndExplainMismatches() throws ClientException {
         Assume.assumeFalse(BuildConfig.bypassRedirectUriCheck);
         final String expected = installSignedCaller();
         final String differentCertificate =
@@ -223,11 +223,17 @@ public class AndroidPlatformUtilTest {
                 {expected.replace("%3D", "="), "representation_mismatch"}
         };
         for (final String[] entry : cases) {
-            final Span span = validateWithDiagnostics(entry[0], "match".equals(entry[1]), true);
-            Mockito.verify(span).setAttribute(AttributeName.redirect_uri.name(), entry[0]);
+            final boolean match = "match".equals(entry[1]);
+            final Span span = validateWithDiagnostics(entry[0], match, true);
+            if (match) {
+                Mockito.verify(span).setAttribute(AttributeName.redirect_uri.name(), entry[0]);
+            } else {
+                Mockito.verify(span, Mockito.never()).setAttribute(
+                        Mockito.eq(AttributeName.redirect_uri.name()), Mockito.anyString());
+            }
             Mockito.verify(span).setAttribute(AttributeName.expected_redirect_uri.name(), expected);
             Mockito.verify(span).setAttribute(AttributeName.redirect_validation_result.name(), entry[1]);
-            Mockito.verify(span).setAttribute(AttributeName.redirect_uri_redacted.name(), false);
+            Mockito.verify(span).setAttribute(AttributeName.redirect_uri_redacted.name(), !match);
         }
     }
 
@@ -240,7 +246,9 @@ public class AndroidPlatformUtilTest {
                 {expected.replace("msauth:", "https:"), "scheme_mismatch"},
                 {expected + "?login_hint=user@example.com", "unexpected_uri_components"},
                 {expected + "#access_token=secret", "unexpected_uri_components"},
-                {"msauth://" + OWNED_PACKAGE + "/user@example.com", "certificate_component_mismatch"}
+                {"msauth://" + OWNED_PACKAGE + "/user@example.com", "certificate_component_mismatch"},
+                {"msauth://alice.smith/PasswordPasswordPassword123%3D", "package_component_mismatch"},
+                {"msauth://" + OWNED_PACKAGE + "/PasswordPasswordPassword123%3D", "certificate_component_mismatch"}
         };
         for (final String[] entry : cases) {
             final Span span = validateWithDiagnostics(entry[0], false, true);
@@ -263,6 +271,41 @@ public class AndroidPlatformUtilTest {
 
     @Test
     @Config(sdk = 26)
+    public void redirectDiagnostics_bypassWithholdsUriAndRespectsOptIn() throws ClientException {
+        Assume.assumeTrue(BuildConfig.DEBUG);
+        installSignedCaller();
+        final String supplied = "msauth://com.microsoft.teams/VCpKgbYCXucoq1mZ4BZPsh5taNE=";
+        for (final boolean enabled : new boolean[]{false, true}) {
+            final Span span = validateWithDiagnostics(supplied, true, enabled);
+            if (enabled) {
+                Mockito.verify(span).setAttribute(AttributeName.redirect_validation_result.name(), "bypassed");
+                Mockito.verify(span).setAttribute(AttributeName.redirect_uri_redacted.name(), true);
+            } else {
+                Mockito.verify(span, Mockito.never()).setAttribute(Mockito.anyString(), Mockito.anyString());
+                Mockito.verify(span, Mockito.never()).setAttribute(Mockito.anyString(), Mockito.anyBoolean());
+            }
+            Mockito.verify(span, Mockito.never()).setAttribute(
+                    Mockito.eq(AttributeName.redirect_uri.name()), Mockito.anyString());
+            Mockito.verify(span, Mockito.never()).setAttribute(
+                    Mockito.eq(AttributeName.expected_redirect_uri.name()), Mockito.anyString());
+        }
+    }
+
+    @Test
+    @Config(sdk = 26)
+    public void redirectDiagnostics_missingSuppliedUriIsDistinctFromSchemeMismatch() throws ClientException {
+        Assume.assumeFalse(BuildConfig.bypassRedirectUriCheck);
+        final String expected = installSignedCaller();
+        final Span span = validateWithDiagnostics("", false, true);
+        Mockito.verify(span).setAttribute(AttributeName.redirect_validation_result.name(), "missing_redirect");
+        Mockito.verify(span).setAttribute(AttributeName.expected_redirect_uri.name(), expected);
+        Mockito.verify(span).setAttribute(AttributeName.redirect_uri_redacted.name(), true);
+        Mockito.verify(span, Mockito.never()).setAttribute(
+                Mockito.eq(AttributeName.redirect_uri.name()), Mockito.anyString());
+    }
+
+    @Test
+    @Config(sdk = 26)
     public void redirectDiagnostics_distinguishUnavailableExpectedUri() throws ClientException {
         Assume.assumeFalse(BuildConfig.bypassRedirectUriCheck);
         final String supplied = installSignedCaller();
@@ -273,10 +316,16 @@ public class AndroidPlatformUtilTest {
         info.applicationInfo.uid = OWNER_UID;
         info.signatures = new Signature[0];
         shadowPackageManager().installPackage(info);
-        final Span span = validateWithDiagnostics(supplied, false, true);
-        Mockito.verify(span).setAttribute(AttributeName.expected_redirect_uri.name(), "");
-        Mockito.verify(span).setAttribute(
-                AttributeName.redirect_validation_result.name(), "expected_redirect_unavailable");
+        for (final String redirect : new String[]{supplied, ""}) {
+            final Span span = validateWithDiagnostics(redirect, redirect.isEmpty(), true);
+            Mockito.verify(span, Mockito.never()).setAttribute(
+                    Mockito.eq(AttributeName.expected_redirect_uri.name()), Mockito.anyString());
+            Mockito.verify(span, Mockito.never()).setAttribute(
+                    Mockito.eq(AttributeName.redirect_uri.name()), Mockito.anyString());
+            Mockito.verify(span).setAttribute(AttributeName.redirect_uri_redacted.name(), true);
+            Mockito.verify(span).setAttribute(
+                    AttributeName.redirect_validation_result.name(), "expected_redirect_unavailable");
+        }
     }
 
     @Test

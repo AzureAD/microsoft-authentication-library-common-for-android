@@ -106,7 +106,8 @@ public interface IPlatformUtil {
     /**
      * Validates caller ownership and optionally records redirect comparison diagnostics on the
      * current span. Android records the expected native URI, a bounded comparison result, and the
-     * supplied URI only if it has native package/certificate form without query or fragment data.
+     * supplied URI only if it matches the redirect constructed from the installed caller's
+     * package and certificate. Unavailable expected URIs are omitted.
      * Platforms without diagnostic support retain the existing validation behavior.
      *
      * @param redirectUri the supplied redirect URI
