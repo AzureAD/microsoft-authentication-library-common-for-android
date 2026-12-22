@@ -26,6 +26,7 @@ package com.microsoft.identity.common.internal.ui.webview
 import android.app.Activity
 import android.net.Uri
 import android.webkit.WebResourceRequest
+import androidx.lifecycle.Lifecycle
 import androidx.lifecycle.setViewTreeLifecycleOwner
 import androidx.lifecycle.testing.TestLifecycleOwner
 import com.microsoft.identity.common.internal.fido.ExtendedTestWebView
@@ -59,11 +60,13 @@ import org.junit.Assert.*
 import org.junit.Before
 import org.junit.Test
 import org.junit.runner.RunWith
+import org.junit.runners.model.MultipleFailureException
 import org.mockito.ArgumentCaptor
 import org.mockito.Mockito.*
 import org.robolectric.Robolectric
 import org.robolectric.RobolectricTestRunner
 import org.robolectric.annotation.Config
+import org.robolectric.android.controller.ActivityController
 
 @RunWith(RobolectricTestRunner::class)
 @Config(sdk = [28])
@@ -72,6 +75,7 @@ class PasskeyEndpointDispatchTest {
     private val span = mock(Span::class.java)
     private val lifecycleOwner = TestLifecycleOwner()
     private val originalBrokerCheck = FidoManagerFactory.isBrokerHosted
+    private lateinit var activityController: ActivityController<Activity>
     private lateinit var activity: Activity
     private lateinit var webView: ExtendedTestWebView
     private lateinit var client: AzureActiveDirectoryWebViewClient
@@ -84,7 +88,9 @@ class PasskeyEndpointDispatchTest {
 
     @Before
     fun setUp() {
-        activity = Robolectric.buildActivity(Activity::class.java).setup().get()
+        activityController = Robolectric.buildActivity(Activity::class.java)
+        activity = activityController.get()
+        activityController.setup()
         webView = spy(ExtendedTestWebView())
         webView.setViewTreeLifecycleOwner(lifecycleOwner)
         FidoManagerFactory.isBrokerHosted = { true }
@@ -139,11 +145,28 @@ class PasskeyEndpointDispatchTest {
 
     @After
     fun tearDown() {
-        FidoManagerFactory.setProvider(activity, null)
-        FidoManagerFactory.isBrokerHosted = originalBrokerCheck
-        CommonFlightsManager.resetFlightsManager()
-        OTelUtility.setSpanFactory(DefaultOTelSpanFactory())
-        activity.finish()
+        val failures = mutableListOf<Throwable>()
+        // Attempt every cleanup even after partial setup, without hiding failures.
+        listOf<() -> Unit>(
+            { if (::client.isInitialized) client.onDestroy() },
+            { lifecycleOwner.currentState = Lifecycle.State.DESTROYED },
+            { if (::webView.isInitialized) webView.setViewTreeLifecycleOwner(null) },
+            { if (::webView.isInitialized) webView.destroy() },
+            { if (::activityController.isInitialized) activityController.pause().stop().destroy() },
+            { if (::activity.isInitialized) FidoManagerFactory.setProvider(activity, null) },
+            { FidoManagerFactory.isBrokerHosted = originalBrokerCheck },
+            { CommonFlightsManager.resetFlightsManager() },
+            { OTelUtility.setSpanFactory(DefaultOTelSpanFactory()) },
+            // Release inline-mock invocation arguments that can retain WebView callbacks.
+            { framework().clearInlineMocks() }
+        ).forEach { cleanup ->
+            try {
+                cleanup()
+            } catch (failure: Throwable) {
+                failures.add(failure)
+            }
+        }
+        MultipleFailureException.assertEmpty(failures)
     }
 
     private fun dispatch(
@@ -429,16 +452,20 @@ class PasskeyEndpointDispatchTest {
             activity, callback, mock(OnPageLoadedCallback::class.java), "app://callback",
             mock(SwitchBrowserProtocolCoordinator::class.java), null, false
         )
-        client.setRequestUrl("https://unlisted.example/resume")
-        verifyNoInteractions(callback)
-        observed = true
+        try {
+            client.setRequestUrl("https://unlisted.example/resume")
+            verifyNoInteractions(callback)
+            observed = true
 
-        dispatch(client = client)
+            dispatch(client = client)
 
-        assertEquals(1, providerSelections)
-        assertTrue(webView.isRegularAssertion())
-        verify(callback).getOriginalAuthorizationRequestUrl()
-        verify(span).setAttribute(AttributeName.passkey_incoming_endpoint_result.name, "ALLOWED")
+            assertEquals(1, providerSelections)
+            assertTrue(webView.isRegularAssertion())
+            verify(callback).getOriginalAuthorizationRequestUrl()
+            verify(span).setAttribute(AttributeName.passkey_incoming_endpoint_result.name, "ALLOWED")
+        } finally {
+            client.onDestroy()
+        }
     }
 
     @Test
