@@ -80,6 +80,17 @@ class AndroidAuthAppAvailabilityClientTest {
             (result as AvailabilityResult.Omitted).outcome
         )
 
+        providerInfo.packageName = AZURE_AUTHENTICATOR_APP_PACKAGE_NAME.uppercase(Locale.ROOT)
+        val caseVariant = AndroidAuthAppAvailabilityClient(
+            queryContext,
+            validator,
+            permits = Semaphore(1)
+        ).query(null)
+        assertEquals(
+            AvailabilityOutcome.REJECTED,
+            (caseVariant as AvailabilityResult.Omitted).outcome
+        )
+
         providerInfo.packageName = AZURE_AUTHENTICATOR_APP_PACKAGE_NAME
         val signatureResult = AndroidAuthAppAvailabilityClient(
             queryContext,
@@ -90,6 +101,7 @@ class AndroidAuthAppAvailabilityClientTest {
             AvailabilityOutcome.REJECTED,
             (signatureResult as AvailabilityResult.Omitted).outcome
         )
+        // Only the canonical owner reaches package-signature validation.
         verify(validator, times(1)).isValidBrokerPackage(AZURE_AUTHENTICATOR_APP_PACKAGE_NAME)
         verify(contentResolver, never()).query(
             any(Uri::class.java),

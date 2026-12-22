@@ -100,7 +100,7 @@ internal class AndroidAuthAppAvailabilityClient(
     ): AvailabilityResult {
         val providerInfo = context.packageManager.resolveContentProvider(AUTHORITY, 0)
             ?: return AvailabilityResult.Omitted(AvailabilityOutcome.UNSUPPORTED)
-        if (!providerInfo.packageName.equals(AZURE_AUTHENTICATOR_APP_PACKAGE_NAME, ignoreCase = true) ||
+        if (providerInfo.packageName != AZURE_AUTHENTICATOR_APP_PACKAGE_NAME ||
             !validator.isValidBrokerPackage(AZURE_AUTHENTICATOR_APP_PACKAGE_NAME)
         ) return AvailabilityResult.Omitted(AvailabilityOutcome.REJECTED)
 
