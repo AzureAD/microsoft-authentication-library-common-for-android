@@ -396,69 +396,6 @@ public class AzureActiveDirectoryWebViewClientTest {
     }
 
     @Test
-    @Config(sdk = 28)
-    public void oneTimeHeader_redirectIsReloadedWithOnlyReusableHeaders() {
-        final String initialUrl = "https://login.microsoftonline.com/common/oauth2/authorize";
-        final String redirectUrl = "https://login.microsoftonline.com/common/oauth2/authorize?next=1";
-        final WebView webView = Mockito.mock(WebView.class);
-        final HashMap<String, String> initialHeaders = new HashMap<>(mRequestHeaders);
-        initialHeaders.put("x-ms-authapp-local", "\"user%40contoso.com\"");
-        final WebResourceRequest request = Mockito.mock(WebResourceRequest.class);
-        when(request.getUrl()).thenReturn(Uri.parse(redirectUrl));
-        when(request.isForMainFrame()).thenReturn(true);
-        when(request.isRedirect()).thenReturn(true);
-
-        mWebViewClient.loadWithOneTimeHeader(webView, initialUrl, initialHeaders);
-
-        assertTrue(mWebViewClient.shouldOverrideUrlLoading(webView, request));
-        Mockito.verify(webView).loadUrl(redirectUrl, mRequestHeaders);
-        assertFalse(mWebViewClient.shouldOverrideUrlLoading(webView, request));
-        Mockito.verify(webView, Mockito.times(1)).loadUrl(redirectUrl, mRequestHeaders);
-
-        // An explicit default port is the same origin.
-        final String explicitPortUrl = "https://LOGIN.microsoftonline.com:443/common/oauth2/authorize?next=2";
-        when(request.getUrl()).thenReturn(Uri.parse(explicitPortUrl));
-        mWebViewClient.loadWithOneTimeHeader(webView, initialUrl, initialHeaders);
-        assertTrue(mWebViewClient.shouldOverrideUrlLoading(webView, request));
-        Mockito.verify(webView).loadUrl(explicitPortUrl, mRequestHeaders);
-    }
-
-    @Test
-    @Config(sdk = 28)
-    public void oneTimeHeader_crossOriginRedirectOrScriptNavigation_keepsExistingWebViewHandling() {
-        final String initialUrl = "https://login.microsoftonline.com/common/oauth2/authorize";
-        final HashMap<String, String> initialHeaders = new HashMap<>(mRequestHeaders);
-        initialHeaders.put("x-ms-authapp-local", "\"user%40contoso.com\"");
-        // {url, isRedirect}: WebView drops loadUrl() headers on these, so the client must not reload
-        // with reusable headers, which could carry device credentials to another host.
-        final String[][] navigations = {
-                {"https://federation.contoso.com/adfs/ls/?wa=wsignin1.0", "true"},
-                {"https://login.microsoftonline.com:8443/common/oauth2/authorize", "true"},
-                {"https://login.microsoftonline.com/common/oauth2/authorize?next=1", "false"}
-        };
-        for (final String[] navigation : navigations) {
-            final WebView webView = Mockito.mock(WebView.class);
-            final WebResourceRequest request = Mockito.mock(WebResourceRequest.class);
-            when(request.getUrl()).thenReturn(Uri.parse(navigation[0]));
-            when(request.isForMainFrame()).thenReturn(true);
-            when(request.isRedirect()).thenReturn(Boolean.parseBoolean(navigation[1]));
-            mWebViewClient.loadWithOneTimeHeader(webView, initialUrl, initialHeaders);
-
-            assertFalse(navigation[0], mWebViewClient.shouldOverrideUrlLoading(webView, request));
-            Mockito.verify(webView).loadUrl(initialUrl, initialHeaders);
-            Mockito.verifyNoMoreInteractions(webView);
-        }
-
-        // The pre-API-24 overload keeps its original behavior.
-        final WebView legacyWebView = Mockito.mock(WebView.class);
-        final String federationUrl = navigations[0][0];
-        mWebViewClient.loadWithOneTimeHeader(legacyWebView, initialUrl, initialHeaders);
-        assertFalse(mWebViewClient.shouldOverrideUrlLoading(legacyWebView, federationUrl));
-        Mockito.verify(legacyWebView).loadUrl(initialUrl, initialHeaders);
-        Mockito.verifyNoMoreInteractions(legacyWebView);
-    }
-
-    @Test
     public void testComplianceRemediationDisabledPreservesWebsiteHandlingUntilClosed() {
         final ComplianceRemediationHandler handler = Mockito.mock(ComplianceRemediationHandler.class);
         final AzureActiveDirectoryWebViewClient client = Mockito.spy(mWebViewClient);
@@ -3025,6 +2962,18 @@ public class AzureActiveDirectoryWebViewClientTest {
     public void testUrlOverrideHandlesHeaderForwardingRequiredUrl() {
         assertTrue(mWebViewClient.shouldOverrideUrlLoading(mMockWebView, TEST_MSA_HEADER_FORWARDING_POSITIVE_URL));
         assertFalse(mWebViewClient.shouldOverrideUrlLoading(mMockWebView, TEST_MSA_HEADER_FORWARDING_NEGATIVE_URL));
+    }
+
+    @Test
+    public void testHeaderForwarding_localAvailabilityHeaderInRequestHeaders_forwardsOnlyReusableHeaders() {
+        final HashMap<String, String> headers = new HashMap<>(mRequestHeaders);
+        headers.put("X-MS-AuthApp-Local", "\"user%40contoso.com\"");
+        mWebViewClient.setRequestHeaders(headers);
+        final WebView webView = Mockito.mock(WebView.class);
+
+        assertTrue(mWebViewClient.shouldOverrideUrlLoading(webView, TEST_MSA_HEADER_FORWARDING_POSITIVE_URL));
+
+        Mockito.verify(webView).loadUrl(TEST_MSA_HEADER_FORWARDING_POSITIVE_URL, mRequestHeaders);
     }
 
     @Test

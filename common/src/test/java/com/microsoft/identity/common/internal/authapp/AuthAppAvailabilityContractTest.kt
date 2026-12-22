@@ -4,7 +4,6 @@
 package com.microsoft.identity.common.internal.authapp
 
 import android.webkit.WebView
-import com.microsoft.identity.common.internal.ui.webview.AzureActiveDirectoryWebViewClient
 import com.microsoft.identity.common.java.opentelemetry.AttributeName
 import com.microsoft.identity.common.java.providers.microsoft.microsoftsts.MicrosoftStsAuthorizationRequest
 import io.opentelemetry.api.trace.Span
@@ -16,7 +15,7 @@ import org.mockito.Mockito.never
 import org.mockito.Mockito.`when`
 import org.mockito.ArgumentMatchers.anyString
 import org.mockito.ArgumentMatchers.eq
-import org.mockito.Mockito.verifyNoInteractions
+import org.mockito.Mockito.verifyNoMoreInteractions
 import org.junit.Assert.assertEquals
 import org.junit.Assert.assertNull
 import org.junit.Assert.assertTrue
@@ -117,7 +116,6 @@ class AuthAppAvailabilityContractTest {
         `when`(span.spanContext).thenReturn(spanContext)
         `when`(spanContext.isValid).thenReturn(true)
         val webView = mock(WebView::class.java)
-        val client = mock(AzureActiveDirectoryWebViewClient::class.java)
         val destination = "https://login.microsoftonline.com/common/oauth2/authorize"
         val reusableHeaders = hashMapOf("Accept" to "application/json")
         val localHeader = AuthAppLocalHeader(
@@ -125,15 +123,15 @@ class AuthAppAvailabilityContractTest {
         )
 
         AuthAppLocalHeader.loadInitial(
-            webView, client, destination, reusableHeaders, localHeader
+            webView, destination, reusableHeaders, localHeader
         ) { false }
         // Activity recreation after the master switch is turned back on reads the same Binder.
         AuthAppLocalHeader.loadInitial(
-            webView, client, destination, reusableHeaders, localHeader
+            webView, destination, reusableHeaders, localHeader
         ) { true }
 
         verify(webView, times(2)).loadUrl(destination, reusableHeaders)
-        verifyNoInteractions(client)
+        verifyNoMoreInteractions(webView)
         verify(span, never()).setAttribute(
             eq(AttributeName.auth_app_availability_outcome.name),
             anyString()
@@ -143,7 +141,6 @@ class AuthAppAvailabilityContractTest {
     @Test
     fun localHeader_isConsumedByOnlyOneConcurrentMatchingLoad() {
         val webView = mock(WebView::class.java)
-        val client = mock(AzureActiveDirectoryWebViewClient::class.java)
         val destination = "https://login.microsoftonline.com/common/oauth2/authorize"
         val headers = hashMapOf("Accept" to "application/json")
         val localHeader = AuthAppLocalHeader(destination, "\"user%40contoso.com\"", null)
@@ -157,7 +154,7 @@ class AuthAppAvailabilityContractTest {
                     ready.countDown()
                     start.await()
                     AuthAppLocalHeader.loadInitial(
-                        webView, client, destination, headers, localHeader
+                        webView, destination, headers, localHeader
                     ) { true }
                 }
             }
@@ -169,8 +166,7 @@ class AuthAppAvailabilityContractTest {
             executor.shutdownNow()
         }
 
-        verify(client, times(1)).loadWithOneTimeHeader(
-            webView,
+        verify(webView, times(1)).loadUrl(
             destination,
             hashMapOf(
                 "Accept" to "application/json",
@@ -183,22 +179,21 @@ class AuthAppAvailabilityContractTest {
     @Test
     fun localHeader_wrongDestinationDiscardsThePendingHeader() {
         val webView = mock(WebView::class.java)
-        val client = mock(AzureActiveDirectoryWebViewClient::class.java)
         val destination = "https://login.microsoftonline.com/common/oauth2/authorize"
         val changedDestination = "$destination?changed=1"
         val headers = hashMapOf("Accept" to "application/json")
         val localHeader = AuthAppLocalHeader(destination, "\"user%40contoso.com\"", null)
 
         AuthAppLocalHeader.loadInitial(
-            webView, client, changedDestination, headers, localHeader
+            webView, changedDestination, headers, localHeader
         ) { true }
         AuthAppLocalHeader.loadInitial(
-            webView, client, destination, headers, localHeader
+            webView, destination, headers, localHeader
         ) { true }
 
         verify(webView).loadUrl(changedDestination, headers)
         verify(webView).loadUrl(destination, headers)
-        verifyNoInteractions(client)
+        verifyNoMoreInteractions(webView)
     }
 
     @Test

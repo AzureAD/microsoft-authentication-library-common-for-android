@@ -24,8 +24,13 @@ IPC or header attachment. If preparation succeeds but the Common master switch i
 before the initial WebView load, use only reusable headers and discard the pending result
 without recording a new outcome, so a recreated activity cannot send it after re-enablement.
 The header must be destination-bound, contain no account data beyond the encoded
-UPN list, and be sent only on the matching first WebView request. Redirects, challenges,
-retries, recreation and later navigations must not replay it.
+UPN list, and be handed to WebView only on the matching first request. It is never part of
+the reusable headers, so Common-initiated loads (challenges, nonce redirects, MSA header
+forwarding, compliance recheck), retries and recreation never carry it. After the handoff,
+WebView applies its existing `loadUrl` header handling, unchanged from dev: it keeps the
+header on same-origin redirects and on Back or native reload of that entry, and drops it on
+cross-origin redirects such as federation. eSTS must treat a repeated identical value within
+one sign-in as harmless.
 
 ## Failure scenarios and rollback
 
@@ -33,7 +38,7 @@ retries, recreation and later navigations must not replay it.
 |---|---|---|
 | Wrong host, endpoint or provider is trusted | `rejected`/`invalid_response` outcomes and identity/schema regression tests | Keep both flows off; fix the allowlist or provider contract. Never relax signer verification to restore traffic. |
 | Provider is disabled, slow, incomplete or malformed | Distinct `provider_disabled`, `provider_timeout`, `incomplete` and `invalid_response` outcomes | Omit the header and continue ordinary sign-in. Disable `EnableAuthAppAvailabilityConsumer` in ECS to stop all Common assessment without an app release. |
-| Header is forwarded beyond the initial request or causes sign-in regression | Device tests covering redirects, federation, challenges, retries, recreation and changed destinations; compare sign-in outcomes | The header is one-use. A same-origin server redirect of the initial load is reloaded with sanitized reusable headers; other navigations keep existing WebView handling, which drops `loadUrl` headers cross-origin on WebView 88 and later. Disable the Common master switch immediately if a regression is attributed to the feature. |
+| Header is forwarded beyond eSTS or causes sign-in regression | Device tests covering same-origin and cross-origin redirects, federation, Back, challenges, retries, recreation and changed destinations; compare sign-in outcomes | Common hands the header off once and strips it from reusable headers. Redirect and history handling stay identical to dev; WebView 88 and later, which eligibility requires, drops `loadUrl` headers on cross-origin redirects. Disable the Common master switch immediately if a regression is attributed to the feature. |
 | Header size or encoding is invalid | Boundary tests at 511/512/513 bytes and Unicode/plus-sign tests | Omit the whole header above 512 bytes; never truncate or emit `empty` for invalid/incomplete data. |
 | Telemetry is absent, sampled or unjoinable | Check schema presence, Flow A span attributes, eSTS join coverage and sample volume | Do not ramp on empty tiles. Confirm ingestion and comparable join coverage by cohort before exposure. |
 
@@ -45,8 +50,8 @@ retries, recreation and later navigations must not replay it.
 3. Ship the compatible Authenticator provider and Common consumer. Confirm that the Common
    master remains off and that an off build performs no provider query or header handoff.
 4. Validate Flow A cohort assignment, outcomes, latency, eSTS join coverage and all four
-   dashboard queries with controlled fixtures. Device evidence is required for redirect
-   stripping and fallback.
+   dashboard queries with controlled fixtures. Device evidence is required for redirect,
+   Back and fallback behavior.
 5. Ramp only by enabling the Common master and then the selected flow gate. Flow B has no
    telemetry dependency; its telemetry and comparative reporting remain deferred.
 6. On any attributable regression, set `EnableAuthAppAvailabilityConsumer` to `false`.
@@ -58,7 +63,7 @@ retries, recreation and later navigations must not replay it.
 The local implementation has focused contract tests for request single-use, URL eligibility,
 response metadata/schema/state handling, header sanitization, 511/512/513-byte sizing,
 master/flow-gate decisions, blocked-provider timeout and worker cleanup, stale telemetry
-callbacks, concurrent single-use handoff and redirect stripping.
+callbacks, concurrent single-use handoff and reusable-header stripping.
 Production ingestion, eSTS join coverage, privacy approval, provider interoperability and
 redirect/fallback device evidence are release gates and are not established by local tests.
 The dashboard queries below are design queries pending schema/ingestion validation; they

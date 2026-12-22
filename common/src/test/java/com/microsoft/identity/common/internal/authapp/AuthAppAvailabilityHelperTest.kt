@@ -15,7 +15,6 @@ import androidx.test.core.app.ApplicationProvider
 import com.microsoft.identity.common.adal.internal.AuthenticationConstants.Broker.COMPANY_PORTAL_APP_PACKAGE_NAME
 import com.microsoft.identity.common.internal.broker.BrokerData
 import com.microsoft.identity.common.internal.broker.IBrokerValidator
-import com.microsoft.identity.common.internal.ui.webview.AzureActiveDirectoryWebViewClient
 import com.microsoft.identity.common.java.authapp.AuthAppAvailabilityLaunch
 import com.microsoft.identity.common.java.authapp.IAuthAppLocalAvailability
 import com.microsoft.identity.common.java.exception.ClientException
@@ -43,6 +42,7 @@ import org.mockito.Mockito.never
 import org.mockito.Mockito.times
 import org.mockito.Mockito.verify
 import org.mockito.Mockito.verifyNoInteractions
+import org.mockito.Mockito.verifyNoMoreInteractions
 import org.mockito.Mockito.`when`
 import org.robolectric.RobolectricTestRunner
 import org.robolectric.annotation.Config
@@ -196,12 +196,10 @@ class AuthAppAvailabilityHelperTest {
 
         assertTrue(result is AuthAppLocalHeader)
         val webView = mock(WebView::class.java)
-        val webViewClient = mock(AzureActiveDirectoryWebViewClient::class.java)
         AuthAppLocalHeader.loadInitial(
-            webView, webViewClient, authorizeUrl, hashMapOf(), result as AuthAppLocalHeader
+            webView, authorizeUrl, hashMapOf(), result as AuthAppLocalHeader
         ) { true }
-        verify(webViewClient).loadWithOneTimeHeader(
-            webView,
+        verify(webView).loadUrl(
             authorizeUrl,
             hashMapOf(LOCAL_HEADER to HEADER_VALUE)
         )
@@ -417,18 +415,17 @@ class AuthAppAvailabilityHelperTest {
         val span = validSpan()
         val localHeader = AuthAppLocalHeader(DESTINATION, HEADER_VALUE, AvailabilityAttempt.begin(span))
         val webView = mock(WebView::class.java)
-        val webViewClient = mock(AzureActiveDirectoryWebViewClient::class.java)
 
         localHeader.reportAttachFailed()
         localHeader.reportAttachFailed()
-        AuthAppLocalHeader.loadInitial(webView, webViewClient, DESTINATION, hashMapOf(), localHeader) { true }
+        AuthAppLocalHeader.loadInitial(webView, DESTINATION, hashMapOf(), localHeader) { true }
 
         verify(span, times(1)).setAttribute(
             AttributeName.auth_app_availability_outcome.name,
             AvailabilityOutcome.HEADER_ATTACH_FAILED
         )
         verify(webView).loadUrl(DESTINATION, hashMapOf())
-        verifyNoInteractions(webViewClient)
+        verifyNoMoreInteractions(webView)
     }
 
     @Test
@@ -466,27 +463,25 @@ class AuthAppAvailabilityHelperTest {
     @Test
     fun loadInitial_withoutLocalHandle_loadsSanitizedHeadersOnly() {
         val webView = mock(WebView::class.java)
-        val webViewClient = mock(AzureActiveDirectoryWebViewClient::class.java)
         val headers = hashMapOf("Accept" to "application/json", "X-MS-AUTHAPP-LOCAL" to "caller-value")
 
-        AuthAppLocalHeader.loadInitial(webView, webViewClient, DESTINATION, headers, null) { true }
+        AuthAppLocalHeader.loadInitial(webView, DESTINATION, headers, null) { true }
 
         verify(webView).loadUrl(DESTINATION, hashMapOf("Accept" to "application/json"))
-        verifyNoInteractions(webViewClient)
+        verifyNoMoreInteractions(webView)
     }
 
     @Test
     fun loadInitial_fromJavaWithDefaultFlights_loadsSafeHeadersOnly() {
         CommonFlightsManager.resetFlightsManager()
         val webView = mock(WebView::class.java)
-        val webViewClient = mock(AzureActiveDirectoryWebViewClient::class.java)
         val headers = hashMapOf("Accept" to "application/json")
         val localHeader = AuthAppLocalHeader(DESTINATION, HEADER_VALUE, null)
 
-        loadInitialFromJava(webView, webViewClient, DESTINATION, headers, localHeader)
+        loadInitialFromJava(webView, DESTINATION, headers, localHeader)
 
         verify(webView).loadUrl(DESTINATION, headers)
-        verifyNoInteractions(webViewClient)
+        verifyNoMoreInteractions(webView)
     }
 
     @Test
@@ -494,15 +489,13 @@ class AuthAppAvailabilityHelperTest {
         val span = validSpan()
         val localHeader = AuthAppLocalHeader(DESTINATION, HEADER_VALUE, AvailabilityAttempt.begin(span))
         val webView = mock(WebView::class.java)
-        val webViewClient = mock(AzureActiveDirectoryWebViewClient::class.java)
         val headers = hashMapOf("Accept" to "application/json")
 
         // The second call models activity recreation reading the same Binder from the original intent.
-        AuthAppLocalHeader.loadInitial(webView, webViewClient, DESTINATION, headers, localHeader) { true }
-        AuthAppLocalHeader.loadInitial(webView, webViewClient, DESTINATION, headers, localHeader) { true }
+        AuthAppLocalHeader.loadInitial(webView, DESTINATION, headers, localHeader) { true }
+        AuthAppLocalHeader.loadInitial(webView, DESTINATION, headers, localHeader) { true }
 
-        verify(webViewClient, times(1)).loadWithOneTimeHeader(
-            webView,
+        verify(webView, times(1)).loadUrl(
             DESTINATION,
             hashMapOf("Accept" to "application/json", LOCAL_HEADER to HEADER_VALUE)
         )
@@ -522,21 +515,20 @@ class AuthAppAvailabilityHelperTest {
         val span = validSpan()
         val localHeader = AuthAppLocalHeader(DESTINATION, HEADER_VALUE, AvailabilityAttempt.begin(span))
         val webView = mock(WebView::class.java)
-        val webViewClient = mock(AzureActiveDirectoryWebViewClient::class.java)
         val headers = hashMapOf("Accept" to "application/json")
         val headersWithLocalValue = hashMapOf("Accept" to "application/json", LOCAL_HEADER to HEADER_VALUE)
         doThrow(RuntimeException("WebView rejected the load"))
-            .`when`(webViewClient).loadWithOneTimeHeader(webView, DESTINATION, headersWithLocalValue)
+            .`when`(webView).loadUrl(DESTINATION, headersWithLocalValue)
 
-        AuthAppLocalHeader.loadInitial(webView, webViewClient, DESTINATION, headers, localHeader) { true }
+        AuthAppLocalHeader.loadInitial(webView, DESTINATION, headers, localHeader) { true }
 
         verify(webView).loadUrl(DESTINATION, headers)
         verify(span).setAttribute(
             AttributeName.auth_app_availability_outcome.name,
             AvailabilityOutcome.HEADER_ATTACH_FAILED
         )
-        AuthAppLocalHeader.loadInitial(webView, webViewClient, DESTINATION, headers, localHeader) { true }
-        verify(webViewClient, times(1)).loadWithOneTimeHeader(webView, DESTINATION, headersWithLocalValue)
+        AuthAppLocalHeader.loadInitial(webView, DESTINATION, headers, localHeader) { true }
+        verify(webView, times(1)).loadUrl(DESTINATION, headersWithLocalValue)
         verify(webView, times(2)).loadUrl(DESTINATION, headers)
     }
 
@@ -612,7 +604,6 @@ class AuthAppAvailabilityHelperTest {
 
     private fun loadInitialFromJava(
         webView: WebView,
-        client: AzureActiveDirectoryWebViewClient,
         destination: String,
         headers: HashMap<String, String>,
         handle: AuthAppLocalHeader?
@@ -621,12 +612,11 @@ class AuthAppAvailabilityHelperTest {
             .getMethod(
                 "loadInitial",
                 WebView::class.java,
-                AzureActiveDirectoryWebViewClient::class.java,
                 String::class.java,
                 HashMap::class.java,
                 AuthAppLocalHeader::class.java
             )
-            .invoke(null, webView, client, destination, headers, handle)
+            .invoke(null, webView, destination, headers, handle)
     }
 
     private companion object {

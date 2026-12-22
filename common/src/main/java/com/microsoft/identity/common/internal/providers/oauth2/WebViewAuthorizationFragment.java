@@ -994,7 +994,6 @@ public class WebViewAuthorizationFragment extends AuthorizationFragment {
                 } else {
                     AuthAppLocalHeader.loadInitial(
                             mWebView,
-                            mAADWebViewClient,
                             authorizationRequestUrl,
                             requestHeaders,
                             localHeader

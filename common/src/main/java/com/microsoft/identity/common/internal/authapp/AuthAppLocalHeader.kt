@@ -8,7 +8,6 @@ import android.net.Uri
 import android.os.Binder
 import android.os.Bundle
 import android.webkit.WebView
-import com.microsoft.identity.common.internal.ui.webview.AzureActiveDirectoryWebViewClient
 import com.microsoft.identity.common.java.authapp.IAuthAppLocalAvailability
 import java.nio.charset.StandardCharsets
 import java.util.concurrent.atomic.AtomicReference
@@ -88,19 +87,20 @@ internal class AuthAppLocalHeader(
          * the pending value, even when the master switch is off, so a recreated activity can never
          * send it later. Later calls, a disabled master switch and failures load only the reusable
          * headers; only a destination mismatch or a failed handoff overwrites the recorded outcome.
+         * After the handoff, WebView treats the header like the existing reusable headers: it keeps
+         * them on same-origin redirects and on Back or reload of this entry, and drops them on
+         * cross-origin redirects in WebView 88 and later, which eligibility requires.
          */
         @JvmStatic
         fun loadInitial(
             webView: WebView,
-            client: AzureActiveDirectoryWebViewClient,
             destination: String,
             headers: HashMap<String, String>,
             handle: AuthAppLocalHeader?
-        ) = loadInitial(webView, client, destination, headers, handle, AuthAppAvailabilityConsumer::isEnabled)
+        ) = loadInitial(webView, destination, headers, handle, AuthAppAvailabilityConsumer::isEnabled)
 
         internal fun loadInitial(
             webView: WebView,
-            client: AzureActiveDirectoryWebViewClient,
             destination: String,
             headers: HashMap<String, String>,
             handle: AuthAppLocalHeader?,
@@ -122,7 +122,7 @@ internal class AuthAppLocalHeader(
                 put(HEADER_NAME, pendingHeader.value)
             }
             try {
-                client.loadWithOneTimeHeader(webView, destination, initialHeaders)
+                webView.loadUrl(destination, initialHeaders)
                 handle.attempt?.handoff(AvailabilityOutcome.HEADER_SENT)
             } catch (_: RuntimeException) {
                 handle.attempt?.handoff(AvailabilityOutcome.HEADER_ATTACH_FAILED)
