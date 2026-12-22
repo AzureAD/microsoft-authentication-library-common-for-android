@@ -28,6 +28,28 @@ package com.microsoft.identity.common.java.opentelemetry;
  */
 public enum AttributeName {
     /**
+     * Supplied redirect URI. Native caller diagnostics emit only package/certificate-form URIs.
+     */
+    redirect_uri,
+
+    /**
+     * Exact native redirect URI constructed by the platform for the installed caller.
+     */
+    expected_redirect_uri,
+
+    /**
+     * Native comparison result: match, broker_redirect_match, bypassed, missing_redirect, expected_redirect_unavailable,
+     * scheme_mismatch, package_component_mismatch, certificate_component_mismatch,
+     * unexpected_uri_components, or representation_mismatch. Does not change validation.
+     */
+    redirect_validation_result,
+
+    /**
+     * Whether the supplied URI was omitted from native diagnostics because it was not safe to emit.
+     */
+    redirect_uri_redacted,
+
+    /**
      * The length of the response body returned from network request.
      */
     response_body_length,
