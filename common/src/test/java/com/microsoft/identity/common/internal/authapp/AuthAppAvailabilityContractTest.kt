@@ -14,6 +14,7 @@ import org.mockito.Mockito.times
 import org.mockito.Mockito.verify
 import org.mockito.Mockito.never
 import org.mockito.Mockito.`when`
+import org.mockito.ArgumentMatchers.anyString
 import org.mockito.ArgumentMatchers.eq
 import org.mockito.Mockito.verifyNoInteractions
 import org.junit.Assert.assertEquals
@@ -110,41 +111,32 @@ class AuthAppAvailabilityContractTest {
     }
 
     @Test
-    fun localHeader_isNotConsumedWhenMasterFlightTurnsOffAndIsSingleUseAfterReenablement() {
+    fun localHeader_masterFlightOffAtInitialLoad_discardsHeaderSoReenabledRecreationCannotSendIt() {
+        val span = mock(Span::class.java)
+        val spanContext = mock(SpanContext::class.java)
+        `when`(span.spanContext).thenReturn(spanContext)
+        `when`(spanContext.isValid).thenReturn(true)
         val webView = mock(WebView::class.java)
         val client = mock(AzureActiveDirectoryWebViewClient::class.java)
         val destination = "https://login.microsoftonline.com/common/oauth2/authorize"
         val reusableHeaders = hashMapOf("Accept" to "application/json")
-        val localHeader = AuthAppLocalHeader(destination, "\"user%40contoso.com\"", null)
-
-        AuthAppLocalHeader.loadInitial(
-            webView, client, destination, reusableHeaders, localHeader
-        ) { false }
-        verify(webView).loadUrl(destination, reusableHeaders)
-
-        AuthAppLocalHeader.loadInitial(
-            webView, client, destination, reusableHeaders, localHeader
-        ) { true }
-        verify(client).loadWithOneTimeHeader(
-            webView,
-            destination,
-            hashMapOf(
-                "Accept" to "application/json",
-                "x-ms-authapp-local" to "\"user%40contoso.com\""
-            )
+        val localHeader = AuthAppLocalHeader(
+            destination, "\"user%40contoso.com\"", AvailabilityAttempt.begin(span)
         )
 
         AuthAppLocalHeader.loadInitial(
             webView, client, destination, reusableHeaders, localHeader
+        ) { false }
+        // Activity recreation after the master switch is turned back on reads the same Binder.
+        AuthAppLocalHeader.loadInitial(
+            webView, client, destination, reusableHeaders, localHeader
         ) { true }
+
         verify(webView, times(2)).loadUrl(destination, reusableHeaders)
-        verify(client, times(1)).loadWithOneTimeHeader(
-            webView,
-            destination,
-            hashMapOf(
-                "Accept" to "application/json",
-                "x-ms-authapp-local" to "\"user%40contoso.com\""
-            )
+        verifyNoInteractions(client)
+        verify(span, never()).setAttribute(
+            eq(AttributeName.auth_app_availability_outcome.name),
+            anyString()
         )
     }
 

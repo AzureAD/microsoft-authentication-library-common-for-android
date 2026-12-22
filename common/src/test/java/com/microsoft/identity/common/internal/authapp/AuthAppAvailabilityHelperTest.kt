@@ -265,6 +265,42 @@ class AuthAppAvailabilityHelperTest {
     }
 
     @Test
+    fun evaluate_webViewOlderThan88OrUnknown_returnsUnsupportedWithoutCheckingHostOrQuerying() {
+        val context = trustedBrokerContext()
+        val validator = trustingValidator()
+        val client = mock(AndroidAuthAppAvailabilityClient::class.java)
+
+        listOf("87.0.4280.141", "", "unknown", null).forEach { version ->
+            val span = validSpan()
+            assertNull(
+                evaluateOnWorker(
+                    helper(context, validator, client, webViewVersionName = version) { true },
+                    AuthAppAvailabilityLaunch.brokered(request(), AuthorizationAgent.WEBVIEW, ORIGINAL_APP, true, span)
+                )
+            )
+            verify(span).setAttribute(
+                AttributeName.auth_app_availability_outcome.name,
+                AvailabilityOutcome.UNSUPPORTED
+            )
+        }
+        verifyNoInteractions(context, validator, client)
+
+        // WebView 88 passes the gate; a control-cohort launch then stops before any provider query.
+        val span = validSpan()
+        assertNull(
+            evaluateOnWorker(
+                helper(context, validator, client, webViewVersionName = "88.0.4324.93") { true },
+                AuthAppAvailabilityLaunch.brokered(request(), AuthorizationAgent.WEBVIEW, ORIGINAL_APP, false, span)
+            )
+        )
+        verify(span).setAttribute(
+            AttributeName.auth_app_availability_outcome.name,
+            AvailabilityOutcome.FLIGHT_OFF
+        )
+        verifyNoInteractions(client)
+    }
+
+    @Test
     fun evaluate_mainThreadOrNonWebViewAgent_returnsNullWithoutCheckingHostOrQuerying() {
         val context = trustedBrokerContext()
         val validator = trustingValidator()
@@ -385,12 +421,12 @@ class AuthAppAvailabilityHelperTest {
 
         localHeader.reportAttachFailed()
         localHeader.reportAttachFailed()
+        AuthAppLocalHeader.loadInitial(webView, webViewClient, DESTINATION, hashMapOf(), localHeader) { true }
 
         verify(span, times(1)).setAttribute(
             AttributeName.auth_app_availability_outcome.name,
             AvailabilityOutcome.HEADER_ATTACH_FAILED
         )
-        AuthAppLocalHeader.loadInitial(webView, webViewClient, DESTINATION, hashMapOf(), localHeader) { true }
         verify(webView).loadUrl(DESTINATION, hashMapOf())
         verifyNoInteractions(webViewClient)
     }
@@ -440,7 +476,7 @@ class AuthAppAvailabilityHelperTest {
     }
 
     @Test
-    fun loadInitial_fromJavaWithDefaultFlights_loadsSafeHeadersAndKeepsHandlePending() {
+    fun loadInitial_fromJavaWithDefaultFlights_loadsSafeHeadersOnly() {
         CommonFlightsManager.resetFlightsManager()
         val webView = mock(WebView::class.java)
         val webViewClient = mock(AzureActiveDirectoryWebViewClient::class.java)
@@ -451,11 +487,33 @@ class AuthAppAvailabilityHelperTest {
 
         verify(webView).loadUrl(DESTINATION, headers)
         verifyNoInteractions(webViewClient)
+    }
+
+    @Test
+    fun loadInitial_reusedAfterHeaderSent_loadsSafeHeadersAndKeepsHeaderSentOutcome() {
+        val span = validSpan()
+        val localHeader = AuthAppLocalHeader(DESTINATION, HEADER_VALUE, AvailabilityAttempt.begin(span))
+        val webView = mock(WebView::class.java)
+        val webViewClient = mock(AzureActiveDirectoryWebViewClient::class.java)
+        val headers = hashMapOf("Accept" to "application/json")
+
+        // The second call models activity recreation reading the same Binder from the original intent.
         AuthAppLocalHeader.loadInitial(webView, webViewClient, DESTINATION, headers, localHeader) { true }
-        verify(webViewClient).loadWithOneTimeHeader(
+        AuthAppLocalHeader.loadInitial(webView, webViewClient, DESTINATION, headers, localHeader) { true }
+
+        verify(webViewClient, times(1)).loadWithOneTimeHeader(
             webView,
             DESTINATION,
             hashMapOf("Accept" to "application/json", LOCAL_HEADER to HEADER_VALUE)
+        )
+        verify(webView).loadUrl(DESTINATION, headers)
+        verify(span).setAttribute(
+            AttributeName.auth_app_availability_outcome.name,
+            AvailabilityOutcome.HEADER_SENT
+        )
+        verify(span, never()).setAttribute(
+            AttributeName.auth_app_availability_outcome.name,
+            AvailabilityOutcome.HEADER_ATTACH_FAILED
         )
     }
 
@@ -487,6 +545,7 @@ class AuthAppAvailabilityHelperTest {
         validator: IBrokerValidator,
         client: AndroidAuthAppAvailabilityClient,
         sdkInt: Int = Build.VERSION_CODES.O,
+        webViewVersionName: String? = SUPPORTED_WEBVIEW_VERSION,
         consumerEnabled: () -> Boolean
     ) = AuthAppAvailabilityHelper(
         context,
@@ -494,7 +553,8 @@ class AuthAppAvailabilityHelperTest {
         consumerEnabled,
         client,
         sdkInt,
-        { 100L }
+        { 100L },
+        { webViewVersionName }
     )
 
     private fun evaluateOnWorker(
@@ -575,5 +635,6 @@ class AuthAppAvailabilityHelperTest {
         const val DESTINATION = "https://login.microsoftonline.com/common/oauth2/v2.0/authorize"
         const val LOCAL_HEADER = "x-ms-authapp-local"
         const val HEADER_VALUE = "\"user%40contoso.com\""
+        const val SUPPORTED_WEBVIEW_VERSION = "149.0.7827.5"
     }
 }

@@ -16,13 +16,14 @@ that enables the feature.
 |---|---|
 | Common `EnableAuthAppAvailabilityConsumer` | On and readable |
 | Selected flow gate | On; the other flow gate is never ORed with it |
-| Host, authorization agent and destination | Verified broker/Company Portal host, embedded WebView, supported platform and public-cloud HTTPS eSTS `/authorize` |
+| Host, authorization agent and destination | Verified broker/Company Portal host, embedded WebView 88 or later, supported platform and public-cloud HTTPS eSTS `/authorize` |
 | Provider | Authenticator package and signing identity verified |
 
 If either gate is off or unreadable, preserve the normal sign-in path without assessment,
 IPC or header attachment. If preparation succeeds but the Common master switch is disabled
-before the initial WebView load, use only reusable headers and do not consume the pending
-result. The header must be destination-bound, contain no account data beyond the encoded
+before the initial WebView load, use only reusable headers and discard the pending result
+without recording a new outcome, so a recreated activity cannot send it after re-enablement.
+The header must be destination-bound, contain no account data beyond the encoded
 UPN list, and be sent only on the matching first WebView request. Redirects, challenges,
 retries, recreation and later navigations must not replay it.
 
@@ -32,7 +33,7 @@ retries, recreation and later navigations must not replay it.
 |---|---|---|
 | Wrong host, endpoint or provider is trusted | `rejected`/`invalid_response` outcomes and identity/schema regression tests | Keep both flows off; fix the allowlist or provider contract. Never relax signer verification to restore traffic. |
 | Provider is disabled, slow, incomplete or malformed | Distinct `provider_disabled`, `provider_timeout`, `incomplete` and `invalid_response` outcomes | Omit the header and continue ordinary sign-in. Disable `EnableAuthAppAvailabilityConsumer` in ECS to stop all Common assessment without an app release. |
-| Header is forwarded beyond the initial request or causes sign-in regression | Device tests covering redirects, federation, challenges, retries, recreation and changed destinations; compare sign-in outcomes | The header is one-use and redirect navigation is reloaded with sanitized reusable headers. Disable the Common master switch immediately if a regression is attributed to the feature. |
+| Header is forwarded beyond the initial request or causes sign-in regression | Device tests covering redirects, federation, challenges, retries, recreation and changed destinations; compare sign-in outcomes | The header is one-use. A same-origin server redirect of the initial load is reloaded with sanitized reusable headers; other navigations keep existing WebView handling, which drops `loadUrl` headers cross-origin on WebView 88 and later. Disable the Common master switch immediately if a regression is attributed to the feature. |
 | Header size or encoding is invalid | Boundary tests at 511/512/513 bytes and Unicode/plus-sign tests | Omit the whole header above 512 bytes; never truncate or emit `empty` for invalid/incomplete data. |
 | Telemetry is absent, sampled or unjoinable | Check schema presence, Flow A span attributes, eSTS join coverage and sample volume | Do not ramp on empty tiles. Confirm ingestion and comparable join coverage by cohort before exposure. |
 

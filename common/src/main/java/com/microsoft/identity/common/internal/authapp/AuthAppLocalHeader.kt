@@ -35,9 +35,6 @@ internal class AuthAppLocalHeader(
 
     override fun toString(): String = "AuthAppLocalHeader"
 
-    private fun take(destination: String): Pending? = pending.getAndSet(null)
-        ?.takeIf { it.destination == destination }
-
     companion object {
         private const val EXTRA_LOCAL_HANDLE = "com.microsoft.identity.common.authapp.LOCAL_AVAILABILITY"
         private const val HEADER_NAME = "x-ms-authapp-local"
@@ -87,8 +84,10 @@ internal class AuthAppLocalHeader(
         }
 
         /**
-         * Consumes a matching header once at the initial WebView load. Flight-off and failure paths
-         * preserve the ordinary reusable headers and never put the local value in the client state.
+         * Uses the handle at most once, at the initial WebView load. The first call always discards
+         * the pending value, even when the master switch is off, so a recreated activity can never
+         * send it later. Later calls, a disabled master switch and failures load only the reusable
+         * headers; only a destination mismatch or a failed handoff overwrites the recorded outcome.
          */
         @JvmStatic
         fun loadInitial(
@@ -108,17 +107,12 @@ internal class AuthAppLocalHeader(
             consumerEnabled: () -> Boolean
         ) {
             val safeHeaders = reusableHeaders(headers)
-            if (handle == null) {
+            val pendingHeader = handle?.pending?.getAndSet(null)
+            if (handle == null || pendingHeader == null || !consumerEnabled()) {
                 webView.loadUrl(destination, safeHeaders)
                 return
             }
-            if (!consumerEnabled()) {
-                webView.loadUrl(destination, safeHeaders)
-                return
-            }
-
-            val pendingHeader = handle.take(destination)
-            if (pendingHeader == null) {
+            if (pendingHeader.destination != destination) {
                 handle.attempt?.handoff(AvailabilityOutcome.HEADER_ATTACH_FAILED)
                 webView.loadUrl(destination, safeHeaders)
                 return

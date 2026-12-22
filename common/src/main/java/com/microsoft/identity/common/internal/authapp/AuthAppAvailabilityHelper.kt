@@ -8,7 +8,7 @@ import android.content.Context
 import android.os.Build
 import android.os.Looper
 import android.os.SystemClock
-import com.microsoft.identity.common.BuildConfig
+import androidx.webkit.WebViewCompat
 import com.microsoft.identity.common.adal.internal.AuthenticationConstants.Broker.COMPANY_PORTAL_APP_PACKAGE_NAME
 import com.microsoft.identity.common.internal.broker.BrokerData
 import com.microsoft.identity.common.internal.broker.BrokerValidator
@@ -39,10 +39,12 @@ class AuthAppAvailabilityHelper internal constructor(
     private val consumerEnabled: () -> Boolean,
     private val client: AndroidAuthAppAvailabilityClient,
     private val sdkInt: Int,
-    private val clock: () -> Long
+    private val clock: () -> Long,
+    private val webViewVersionName: () -> String?
 ) : IAuthAppAvailabilityEvaluator {
 
-    constructor(context: Context) : this(context, productionValidator(context))
+    // BrokerValidator's default allow-list follows BrokerData's shared debug-trust setting.
+    constructor(context: Context) : this(context, BrokerValidator(context))
 
     private constructor(context: Context, validator: IBrokerValidator) : this(
         context = context,
@@ -50,7 +52,8 @@ class AuthAppAvailabilityHelper internal constructor(
         consumerEnabled = AuthAppAvailabilityConsumer::isEnabled,
         client = AndroidAuthAppAvailabilityClient(context, validator),
         sdkInt = Build.VERSION.SDK_INT,
-        clock = SystemClock::elapsedRealtime
+        clock = SystemClock::elapsedRealtime,
+        webViewVersionName = { WebViewCompat.getCurrentWebViewPackage(context)?.versionName }
     )
 
     @Throws(ClientException::class)
@@ -114,6 +117,9 @@ class AuthAppAvailabilityHelper internal constructor(
         if (Looper.myLooper() == Looper.getMainLooper() ||
             launch.authorizationAgent != AuthorizationAgent.WEBVIEW
         ) return DestinationCheck(null, AvailabilityOutcome.NOT_ELIGIBLE)
+        if (!isWebViewSupported()) {
+            return DestinationCheck(null, AvailabilityOutcome.UNSUPPORTED)
+        }
         if (!isTrustedHost(launch)) {
             return DestinationCheck(null, AvailabilityOutcome.REJECTED)
         }
@@ -141,13 +147,21 @@ class AuthAppAvailabilityHelper internal constructor(
         return launch.flow != AuthAppAvailabilityFlow.BROKERED || launch.verifiedPackage.isNotBlank()
     }
 
+    /**
+     * WebView before Chromium 88 forwarded loadUrl() headers to cross-origin redirect targets,
+     * so the header could reach a federation host. An unknown version is treated as unsupported.
+     */
+    private fun isWebViewSupported(): Boolean = try {
+        val major = webViewVersionName()?.substringBefore('.')?.toIntOrNull()
+        major != null && major >= MIN_WEBVIEW_MAJOR_VERSION
+    } catch (_: RuntimeException) {
+        false
+    }
+
     private class DestinationCheck(val destination: AuthAppAvailabilityDestination?, val outcome: String)
 
     private companion object {
-        fun productionValidator(context: Context): IBrokerValidator = BrokerValidator(
-            context,
-            if (BuildConfig.DEBUG) BrokerData.allBrokers else BrokerData.prodBrokers
-        )
+        const val MIN_WEBVIEW_MAJOR_VERSION = 88
     }
 }
 

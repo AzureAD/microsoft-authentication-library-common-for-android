@@ -653,17 +653,7 @@ public class AzureActiveDirectoryWebViewClient extends OAuth2WebViewClient {
         // poison the PKeyAuth same-origin check (AB#3706623), so we never record from here and pass
         // isForMainFrame=false; on these API levels the origin is captured by onPageStarted instead,
         // which is main-frame-only by the Android contract.
-        final boolean stripOneTimeHeader = mOneTimeHeaderPending &&
-                !url.equals(mOneTimeHeaderInitialUrl);
-        if (stripOneTimeHeader) {
-            clearOneTimeHeader();
-        }
-        final boolean handled = handleUrl(view, url, false);
-        if (!handled && stripOneTimeHeader) {
-            view.loadUrl(url, mRequestHeaders);
-            return true;
-        }
-        return handled;
+        return handleUrl(view, url, false);
     }
 
     /**
@@ -680,17 +670,41 @@ public class AzureActiveDirectoryWebViewClient extends OAuth2WebViewClient {
     public boolean shouldOverrideUrlLoading(final WebView view, final WebResourceRequest request) {
         final Uri requestUrl = request.getUrl();
         final String url = requestUrl.toString();
-        final boolean stripOneTimeHeader = mOneTimeHeaderPending && request.isForMainFrame() &&
-                (request.isRedirect() || !url.equals(mOneTimeHeaderInitialUrl));
-        if (stripOneTimeHeader) {
+        boolean reloadWithoutOneTimeHeader = false;
+        if (mOneTimeHeaderPending && request.isForMainFrame() &&
+                (request.isRedirect() || !url.equals(mOneTimeHeaderInitialUrl))) {
+            // WebView resends loadUrl() headers only on same-origin redirects and drops them
+            // cross-origin, so every other navigation keeps its existing handling.
+            reloadWithoutOneTimeHeader = request.isRedirect() &&
+                    isSameHttpsOrigin(mOneTimeHeaderInitialUrl, requestUrl);
             clearOneTimeHeader();
         }
         final boolean handled = handleUrl(view, url, request.isForMainFrame());
-        if (!handled && stripOneTimeHeader) {
+        if (!handled && reloadWithoutOneTimeHeader) {
             view.loadUrl(url, mRequestHeaders);
             return true;
         }
         return handled;
+    }
+
+    /**
+     * Compares scheme, host and effective port like the PKeyAuth SubmitUrl origin check.
+     */
+    private static boolean isSameHttpsOrigin(@Nullable final String initialUrl, @NonNull final Uri target) {
+        if (initialUrl == null) {
+            return false;
+        }
+        final Uri initial = Uri.parse(initialUrl);
+        final String initialHost = initial.getHost();
+        return "https".equalsIgnoreCase(initial.getScheme())
+                && "https".equalsIgnoreCase(target.getScheme())
+                && initialHost != null
+                && initialHost.equalsIgnoreCase(target.getHost())
+                && effectiveHttpsPort(initial) == effectiveHttpsPort(target);
+    }
+
+    private static int effectiveHttpsPort(@NonNull final Uri uri) {
+        return uri.getPort() == -1 ? 443 : uri.getPort();
     }
 
     public void setRequestHeaders(final HashMap<String, String> requestHeaders) {
@@ -702,8 +716,9 @@ public class AzureActiveDirectoryWebViewClient extends OAuth2WebViewClient {
     }
 
     /**
-     * Loads one authorization URL with a request-scoped header. Redirect and later main-frame
-     * navigations are reloaded with only the reusable headers.
+     * Loads one authorization URL with a request-scoped header. A same-origin server redirect of
+     * this load is reloaded with only the reusable headers, because WebView would otherwise resend
+     * the request-scoped header. All other navigations keep their existing handling.
      */
     public void loadWithOneTimeHeader(final WebView view,
                                       final String initialUrl,
