@@ -6,6 +6,8 @@ name: $(date:yyyyMMdd)$(rev:.r)
 trigger: none
 variables:
   - group: devex-ciam-test
+  - name: coverageBaseRevision
+    value: $[ resources.repositories['common-dev'].version ]
 
 resources:
   repositories:
@@ -24,6 +26,9 @@ stages:
     jobs:
     - job: build_test
       displayName: PR Branch Testing
+      pool:
+        name: MSSecurity-1ES-Build-Agents-Pool
+        demands: ImageOverride -equals MSSecurity-1ES-Windows-2022
       cancelTimeoutInMinutes: 1
       variables:
         Codeql.Enabled: true
@@ -80,6 +85,9 @@ stages:
 
     - job: build_test_dev
       displayName: Dev Branch Testing
+      pool:
+        name: MSSecurity-1ES-Build-Agents-Pool
+        demands: ImageOverride -equals MSSecurity-1ES-Windows-2022
       cancelTimeoutInMinutes: 1
       continueOnError: true
       variables:
@@ -159,6 +167,7 @@ stages:
   - template: ../code-coverage/compare-code-coverage.yml
     parameters:
       commonRepoAlias: self
+      baseSourceRevision: $(coverageBaseRevision)
       dependsOn:
         - build_and_test
 ...

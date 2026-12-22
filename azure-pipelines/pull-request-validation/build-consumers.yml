@@ -36,20 +36,20 @@ resources:
     ref: dev
     endpoint: MSFT_GHE_SECURITY
 
+pool:
+  name: MSSecurity-1ES-Build-Agents-Pool
+  demands: ImageOverride -equals MSSecurity-1ES-Windows-2022
+
 stages:
 - stage: getLabel
   # Check PR Label
   displayName: Check for PR Label
-  pool:
-    vmImage: 'windows-2022'
   jobs:
     - template: ../templates/steps/fetch-pr-labels.yml
 - stage: validateConsumers
   # Validate Consumers
   displayName: 'Validate'
   dependsOn: getLabel
-  pool:
-    vmImage: 'windows-2022'
   variables:
     prLabels: $[ stageDependencies.getLabel.getLabelsJob.outputs['fetchPrCILabel.prLabels'] ]
   jobs:

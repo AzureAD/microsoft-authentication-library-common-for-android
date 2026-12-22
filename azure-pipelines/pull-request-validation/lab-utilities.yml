@@ -11,7 +11,8 @@ resources:
       ref: dev
 
 pool:
-  vmImage: 'windows-2022'
+  name: MSSecurity-1ES-Build-Agents-Pool
+  demands: ImageOverride -equals MSSecurity-1ES-Windows-2022
 
 variables:
   - group: MSIDLABVARS

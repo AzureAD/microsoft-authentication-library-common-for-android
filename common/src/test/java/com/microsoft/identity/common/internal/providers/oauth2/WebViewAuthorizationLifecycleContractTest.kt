@@ -2,26 +2,44 @@
 // Licensed under the MIT License.
 package com.microsoft.identity.common.internal.providers.oauth2
 
+import android.app.Activity
 import android.content.Intent
+import android.app.admin.DevicePolicyManager
+import android.content.Context
+import android.content.pm.ActivityInfo
+import android.content.pm.ApplicationInfo
+import android.content.pm.PackageManager
+import android.content.pm.ResolveInfo
 import android.os.Build
 import android.os.Bundle
 import android.view.LayoutInflater
 import android.view.View
+import android.view.ViewGroup
 import android.webkit.WebChromeClient
 import android.webkit.WebSettings
 import android.webkit.WebView
 import android.widget.ProgressBar
 import androidx.fragment.app.FragmentActivity
+import androidx.activity.result.ActivityResultLauncher
 import com.microsoft.identity.common.R
 import com.microsoft.identity.common.adal.internal.AuthenticationConstants.AuthorizationIntentKey.*
+import com.microsoft.identity.common.adal.internal.AuthenticationConstants.Broker.COMPANY_PORTAL_APP_PACKAGE_NAME
+import com.microsoft.identity.common.internal.broker.BrokerValidator
+import com.microsoft.identity.common.internal.broker.PackageHelper
 import com.microsoft.identity.common.internal.ui.webview.AzureActiveDirectoryWebViewClient
+import com.microsoft.identity.common.internal.ui.webview.ComplianceRemediationHandler
+import com.microsoft.identity.common.internal.ui.webview.ComplianceRemediationTelemetry
 import com.microsoft.identity.common.internal.ui.webview.OnPageLoadedCallback
+import com.microsoft.identity.common.internal.ui.webview.ProcessUtil
 import com.microsoft.identity.common.internal.ui.webview.switchbrowser.SwitchBrowserProtocolCoordinator
 import com.microsoft.identity.common.java.flighting.CommonFlight
 import com.microsoft.identity.common.java.flighting.CommonFlightsManager
 import com.microsoft.identity.common.java.flighting.IFlightsManager
 import com.microsoft.identity.common.java.flighting.IFlightsProvider
 import com.microsoft.identity.common.java.logging.DiagnosticContext
+import com.microsoft.identity.common.java.opentelemetry.DefaultOTelSpanFactory
+import com.microsoft.identity.common.java.opentelemetry.IOTelSpanFactory
+import com.microsoft.identity.common.java.opentelemetry.OTelUtility
 import com.microsoft.identity.common.java.providers.RawAuthorizationResult
 import org.junit.After
 import org.junit.Assert.*
@@ -33,6 +51,7 @@ import org.mockito.Mockito
 import org.mockito.kotlin.*
 import org.robolectric.Robolectric
 import org.robolectric.RobolectricTestRunner
+import org.robolectric.Shadows.shadowOf
 import org.robolectric.annotation.Config
 
 /** Drives the fragment's public view lifecycle with real state and mocked Android view boundaries. */
@@ -59,8 +78,10 @@ class WebViewAuthorizationLifecycleContractTest {
         val manager = mock<IFlightsManager>()
         whenever(manager.getFlightsProvider(any())).thenReturn(flights)
         CommonFlightsManager.initializeCommonFlightsManager(manager)
-        clients = Mockito.mockConstruction(AzureActiveDirectoryWebViewClient::class.java) { _, context ->
+        clients = Mockito.mockConstruction(AzureActiveDirectoryWebViewClient::class.java) { client, context ->
             pageLoaded = context.arguments()[2] as OnPageLoadedCallback
+            whenever(client.initializeComplianceRemediationTelemetry()).thenReturn(
+                ComplianceRemediationTelemetry(activity, null, null))
         }
         doReturn(activity).whenever(fragment).activity
         doReturn(activity).whenever(fragment).context
@@ -94,6 +115,176 @@ class WebViewAuthorizationLifecycleContractTest {
         verify(clients.constructed().single()).setRequestUrl(requestUrl)
         verify(clients.constructed().single()).setRequestHeaders(headers)
         verify(progress).visibility = View.VISIBLE
+    }
+
+    @Test
+    fun disabledRemediationDoesNotAttachHandoffHandlerForBroker() {
+        val telemetry = mock<IOTelSpanFactory>()
+        OTelUtility.setSpanFactory(telemetry)
+        try {
+            Mockito.mockStatic(ProcessUtil::class.java).use { process ->
+                process.`when`<Boolean> { ProcessUtil.isRunningOnAuthService(activity) }.thenReturn(true)
+                val attached = attachFragmentWithoutView()
+                attached.onCreateView(inflater, null, null)
+                verify(clients.constructed().single(), never()).setComplianceRemediationHandler(anyOrNull())
+                verify(clients.constructed().single()).initializeComplianceRemediationTelemetry()
+                verifyNoInteractions(telemetry)
+            }
+        } finally {
+            OTelUtility.setSpanFactory(DefaultOTelSpanFactory())
+        }
+    }
+
+    @Test
+    fun recreatedBrokerViewClosesReplacementObservationBeforeLoadingAuthorization() {
+        Mockito.mockStatic(ProcessUtil::class.java).use { process ->
+            process.`when`<Boolean> { ProcessUtil.isRunningOnAuthService(activity) }.thenReturn(true)
+            val attached = attachFragmentWithoutView()
+            attached.onCreateView(inflater, null, null)
+            attached.onDestroyView()
+
+            attached.onCreateView(inflater, null, null)
+
+            val replacement = clients.constructed().last()
+            inOrder(replacement) {
+                verify(replacement).initializeComplianceRemediationTelemetry()
+                verify(replacement).closeComplianceRemediation("authorization_closed")
+                verify(replacement).setRequestUrl(requestUrl)
+            }
+        }
+    }
+
+    @Test
+    fun enabledRemediationAttachesHandoffOnlyForBroker() {
+        whenever(flights.isFlightEnabled(CommonFlight.ENABLE_COMPLIANCE_REMEDIATION_RETURN)).thenReturn(true)
+        Mockito.mockStatic(ProcessUtil::class.java).use { process ->
+            process.`when`<Boolean> { ProcessUtil.isRunningOnAuthService(activity) }.thenReturn(true)
+            val attached = attachFragmentWithoutView()
+            attached.onCreateView(inflater, null, null)
+            verify(clients.constructed().single()).setComplianceRemediationHandler(any())
+            attached.onDestroyView()
+            verify(clients.constructed().single()).closeComplianceRemediation("view_destroyed")
+        }
+    }
+
+    @Test
+    fun enabledRemediationDoesNotAttachHandoffForNonBroker() {
+        whenever(flights.isFlightEnabled(CommonFlight.ENABLE_COMPLIANCE_REMEDIATION_RETURN)).thenReturn(true)
+        val attached = attachFragmentWithoutView()
+        attached.onCreateView(inflater, null, null)
+        verify(clients.constructed().single(), never()).setComplianceRemediationHandler(anyOrNull())
+    }
+
+    @Test
+    fun registeredRemediationResultsReachHandlerOnlyBeforeCleanup() {
+        whenever(flights.isFlightEnabled(CommonFlight.ENABLE_COMPLIANCE_REMEDIATION_RETURN)).thenReturn(true)
+        Mockito.mockStatic(ProcessUtil::class.java).use { process ->
+            process.`when`<Boolean> { ProcessUtil.isRunningOnAuthService(activity) }.thenReturn(true)
+            val attached = attachFragmentWithoutView()
+            attached.onCreateView(inflater, null, null)
+            val handoff = mock<ComplianceRemediationHandler>()
+            WebViewAuthorizationFragment::class.java.getDeclaredField("mComplianceRemediationHandler").apply {
+                isAccessible = true
+                set(attached, handoff)
+            }
+            val launcher = WebViewAuthorizationFragment::class.java
+                .getDeclaredField("mComplianceRemediationLauncher").run {
+                    isAccessible = true
+                    @Suppress("UNCHECKED_CAST")
+                    get(attached) as ActivityResultLauncher<Intent>
+                }
+            launcher.launch(Intent("synthetic.COMPLIANCE_REMEDIATION"))
+            val firstRequest = shadowOf(activity).nextStartedActivityForResult
+
+            assertTrue(activity.activityResultRegistry.dispatchResult(
+                firstRequest.requestCode, Activity.RESULT_CANCELED, Intent()))
+
+            verify(handoff).onRemediationActivityResult(Activity.RESULT_CANCELED)
+            verifyNoMoreInteractions(handoff)
+
+            launcher.launch(Intent("synthetic.COMPLIANCE_REMEDIATION"))
+            val pendingRequest = shadowOf(activity).nextStartedActivityForResult
+            attached.onDestroyView()
+            verify(clients.constructed().single()).closeComplianceRemediation("view_destroyed")
+            Mockito.clearInvocations(handoff)
+
+            activity.activityResultRegistry.dispatchResult(
+                pendingRequest.requestCode, Activity.RESULT_OK, Intent())
+
+            verifyNoInteractions(handoff)
+        }
+    }
+
+    @Test
+    fun remediationReturnDirectlyReplaysOriginalUrlAndHeadersAfterFlightDisabled() {
+        whenever(flights.isFlightEnabled(CommonFlight.ENABLE_COMPLIANCE_REMEDIATION_RETURN)).thenReturn(true)
+        val brokerActivity = mock<FragmentActivity>()
+        val packages = mock<PackageManager>()
+        val policies = mock<DevicePolicyManager>()
+        val launcher = mock<ActivityResultLauncher<Intent>>()
+        whenever(brokerActivity.packageManager).thenReturn(packages)
+        whenever(brokerActivity.getSystemService(Context.DEVICE_POLICY_SERVICE)).thenReturn(policies)
+        whenever(policies.isProfileOwnerApp(COMPANY_PORTAL_APP_PACKAGE_NAME)).thenReturn(true)
+        whenever(packages.resolveActivity(any<Intent>(), any<Int>())).thenReturn(ResolveInfo().apply {
+            activityInfo = ActivityInfo().apply {
+                packageName = COMPANY_PORTAL_APP_PACKAGE_NAME
+                name = "synthetic.RemediationActivity"
+                applicationInfo = ApplicationInfo().apply { packageName = COMPANY_PORTAL_APP_PACKAGE_NAME }
+            }
+        })
+        doReturn(brokerActivity).whenever(fragment).activity
+        doReturn(true).whenever(fragment).isAdded
+        doReturn(root).whenever(fragment).view
+        WebViewAuthorizationFragment::class.java.getDeclaredField("mComplianceRemediationLauncher").apply {
+            isAccessible = true
+            set(fragment, launcher)
+        }
+        Mockito.mockConstruction(PackageHelper::class.java) { helper, _ ->
+            whenever(helper.isPackageInstalledAndEnabled(COMPANY_PORTAL_APP_PACKAGE_NAME)).thenReturn(true)
+        }.use {
+            Mockito.mockConstruction(BrokerValidator::class.java) { validator, _ ->
+                whenever(validator.isSignedByKnownKeys(eq(COMPANY_PORTAL_APP_PACKAGE_NAME), any())).thenReturn(true)
+            }.use {
+                fragment.onCreateView(inflater, null, null)
+                val client = clients.constructed().single()
+                val handoff = argumentCaptor<ComplianceRemediationHandler>()
+                verify(client).setComplianceRemediationHandler(handoff.capture())
+                val originalHeaders = argumentCaptor<HashMap<String, String>>()
+                verify(webView).loadUrl(eq(requestUrl), originalHeaders.capture())
+                assertTrue(handoff.firstValue.tryLaunch())
+                client.setRequestUrl("https://synthetic.example/remediation")
+                client.setRequestHeaders(hashMapOf("different-header" to "different-value"))
+                Mockito.clearInvocations(webView, client, progress)
+                whenever(flights.isFlightEnabled(CommonFlight.ENABLE_COMPLIANCE_REMEDIATION_RETURN)).thenReturn(false)
+
+                handoff.firstValue.onRemediationActivityResult()
+                handoff.firstValue.onRemediationActivityResult()
+
+                verify(webView).loadUrl(eq(requestUrl), same(originalHeaders.firstValue))
+                verify(webView, never()).post(any())
+                verify(client).setRequestUrl(requestUrl)
+                verify(client).setRequestHeaders(same(originalHeaders.firstValue))
+                verify(progress).visibility = View.VISIBLE
+                assertNull(fragment.result)
+            }
+        }
+        fragment.onDestroyView()
+    }
+
+    private fun attachFragmentWithoutView(): AttachedFragment {
+        val attached = AttachedFragment()
+        attached.setInstanceState(state())
+        attached.setSwitchBrowserProtocolCoordinator(coordinator)
+        activity.supportFragmentManager.beginTransaction().add(attached, "authorization").commitNow()
+        attached.createView = true
+        return attached
+    }
+
+    class AttachedFragment : WebViewAuthorizationFragment() {
+        var createView = false
+
+        override fun onCreateView(inflater: LayoutInflater, container: ViewGroup?, state: Bundle?): View? =
+            if (createView) super.onCreateView(inflater, container, state) else null
     }
 
     @Test
