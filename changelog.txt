@@ -1,5 +1,6 @@
 vNext
 ----------
+- [MINOR] Pass Key Vault-backed Broker telemetry configuration to consumer validation and legacy build templates without command-line token values, Fixes AB#3821622
 - [MINOR] Enforce direct Android log checks for Common production sources.
 - [MINOR] Route Common production Android logs through existing loggers.
 - [MINOR] Add Samsung Internet Browser signing identities to AppRegistry behind default-off EnableSamsungBrowserSso, Fixes AB#3825751
