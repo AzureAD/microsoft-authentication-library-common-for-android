@@ -1,7 +1,7 @@
 vNext
 ----------
 
-Version 0.0.99-RC1
+Version 0.0.99
 ----------
 - [MINOR] Allow UrlConnectionHttpClient callers to skip response bodies and return only status and headers, Fixes AB#3843918
 - [PATCH] Retire the ExposeCcsRequestIdInTokenResponse flight; the xms-ccs-requestid header value is always exposed in token response extra parameters, Fixes AB#3855137
