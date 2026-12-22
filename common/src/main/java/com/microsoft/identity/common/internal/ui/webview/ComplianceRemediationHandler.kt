@@ -52,14 +52,16 @@ import java.util.function.Supplier
  * @param activeWebView Supplies the current request's WebView, or null when it can no longer resume.
  * @param recheckAuthorization Reloads the original authorization request on the supplied WebView.
  * @param reportRecheckError Forwards navigation failures to the existing authorization error path.
+ * @param correlationId The owning authorization request's correlation ID, not the ambient thread's.
  */
-internal class ComplianceRemediationHandler(
+internal class ComplianceRemediationHandler @JvmOverloads constructor(
     private val activity: Activity,
     private val launcher: ActivityResultLauncher<Intent>,
     private val activeWebView: Supplier<WebView?>,
     private val recheckAuthorization: Consumer<WebView>,
     private val reportRecheckError: Consumer<Throwable>,
     private val telemetry: ComplianceRemediationTelemetry,
+    private val correlationId: String? = null,
 ) {
     /** Main-thread admission flag; set before launch to allow a synchronous return callback. */
     var isAwaitingRemediationResult = false
@@ -293,6 +295,9 @@ internal class ComplianceRemediationHandler(
         // URI resolution alone does not prove companion support for the launch/return contract.
         val intent = Intent(Intent.ACTION_VIEW, Uri.parse(COMPLIANCE_REMEDIATION_URI))
             .setPackage(packageName)
+        if (!correlationId.isNullOrBlank()) {
+            intent.putExtra(EXTRA_CORRELATION_ID, correlationId)
+        }
         val target = intent.resolveActivity(activity.packageManager)
         if (target == null || target.packageName != packageName) {
             Logger.warn(methodTag, "The management app cannot handle the remediation Intent.")
@@ -340,6 +345,7 @@ internal class ComplianceRemediationHandler(
 
     private companion object {
         private val TAG = ComplianceRemediationHandler::class.java.simpleName
+        private const val EXTRA_CORRELATION_ID = "correlation_id"
         private const val DECISION_EVENT = "compliance_remediation_decision"
         private const val LAUNCH_EVENT = "compliance_remediation_launch"
         private const val RETURN_EVENT = "compliance_remediation_return"

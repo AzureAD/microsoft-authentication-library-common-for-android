@@ -368,7 +368,8 @@ public class WebViewAuthorizationFragment extends AuthorizationFragment {
                     this::recheckComplianceAuthorization,
                     error -> new AuthorizationCompletionCallback()
                             .onChallengeResponseReceived(RawAuthorizationResult.fromThrowable(error)),
-                    telemetry);
+                    telemetry,
+                    getCorrelationId());
             mAADWebViewClient.setComplianceRemediationHandler(mComplianceRemediationHandler);
         }
         if (mComplianceRemediationClosed) {
