@@ -168,12 +168,9 @@ class AndroidAuthAppAvailabilityClientTest {
             assertTrue(signalCaptor.value.isCanceled)
         } finally {
             releaseProvider.countDown()
-            val deadline = System.nanoTime() + TimeUnit.SECONDS.toNanos(5)
-            while (permits.availablePermits() == 0 && System.nanoTime() < deadline) {
-                Thread.sleep(10)
-            }
         }
-        assertEquals(1, permits.availablePermits())
+        assertTrue(permits.tryAcquire(5, TimeUnit.SECONDS))
+        assertEquals(0, permits.availablePermits())
     }
 
     @Test

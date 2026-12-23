@@ -217,9 +217,9 @@ class AuthAppAvailabilityContractTest {
         `when`(spanContext.isValid).thenReturn(true)
 
         val first = AvailabilityAttempt.begin(span)
-        assertEquals(AvailabilityAttempt.FLIGHT, first.assignCohort(true))
+        first.recordCohort(true)
         val latest = AvailabilityAttempt.begin(span)
-        assertEquals(AvailabilityAttempt.FLIGHT, latest.assignCohort(false))
+        latest.recordCohort(false)
 
         first.finish("stale_outcome", 10L)
         first.handoff(AvailabilityOutcome.HEADER_SENT)
@@ -237,6 +237,10 @@ class AuthAppAvailabilityContractTest {
         verify(span).setAttribute(
             eq(AttributeName.auth_app_availability_group.name),
             eq(AvailabilityAttempt.FLIGHT)
+        )
+        verify(span, never()).setAttribute(
+            eq(AttributeName.auth_app_availability_group.name),
+            eq(AvailabilityAttempt.CONTROL)
         )
         verify(span).setAttribute(
             eq(AttributeName.auth_app_availability_duration_ms.name),

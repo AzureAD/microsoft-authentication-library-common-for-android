@@ -73,8 +73,8 @@ class AuthAppAvailabilityHelper internal constructor(
                 return null
             }
 
-            val cohort = attempt?.assignCohort(launch.flowEnabled)
-            if (!launch.flowEnabled || cohort == AvailabilityAttempt.CONTROL) {
+            attempt?.recordCohort(launch.flowEnabled)
+            if (!launch.flowEnabled) {
                 outcome = AvailabilityOutcome.FLIGHT_OFF
                 return null
             }

@@ -609,7 +609,7 @@ public enum CommonFlight implements IFlightConfig {
      */
     @FlightMeta(
             owner = "abhpathak",
-            type = FlagType.RELEASE,
+            type = FlagType.KILL_SWITCH,
             premortem = "docs/premortem/ENABLE_AUTH_APP_AVAILABILITY_CONSUMER-Premortem.md")
     ENABLE_AUTH_APP_AVAILABILITY_CONSUMER("EnableAuthAppAvailabilityConsumer", false);
 

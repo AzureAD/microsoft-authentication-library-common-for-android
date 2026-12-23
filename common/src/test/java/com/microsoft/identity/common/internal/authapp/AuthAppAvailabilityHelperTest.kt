@@ -137,6 +137,27 @@ class AuthAppAvailabilityHelperTest {
     }
 
     @Test
+    fun evaluate_flowChangesOnRetry_usesCurrentDecisionRegardlessOfSpanValidity() {
+        for (span in listOf(validSpan(), Span.getInvalid())) {
+            val client = mock(AndroidAuthAppAvailabilityClient::class.java)
+            runBlocking {
+                `when`(client.query(null)).thenReturn(AvailabilityResult.Header(HEADER_VALUE))
+            }
+            val helper = helper(trustedBrokerContext(), trustingValidator(), client) { true }
+            val request = request()
+            fun launch(enabled: Boolean) = AuthAppAvailabilityLaunch.brokered(
+                request, AuthorizationAgent.WEBVIEW, ORIGINAL_APP, enabled, span
+            )
+
+            assertNull(evaluateOnWorker(helper, launch(false)))
+            verifyNoInteractions(client)
+            assertTrue(evaluateOnWorker(helper, launch(true)) is AuthAppLocalHeader)
+            assertNull(evaluateOnWorker(helper, launch(false)))
+            runBlocking { verify(client).query(null) }
+        }
+    }
+
+    @Test
     fun evaluate_companyPortalUsesOnlyItsSelectedFlowGateAndDoesNotEmitFlowATelemetry() {
         val context = mock(Context::class.java)
         val validator = mock(IBrokerValidator::class.java)

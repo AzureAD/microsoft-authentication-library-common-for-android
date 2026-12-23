@@ -10,8 +10,8 @@ fun interface IAuthAppAvailabilityEvaluator {
     /**
      * Evaluates one fresh launch on its worker thread without changing OAuth parameters.
      *
-     * @return an opaque, destination-bound result to install on the request, or null when disabled,
-     * ineligible, in the control cohort, or when assessment cannot safely produce a complete header.
+     * @return an opaque, destination-bound result to install on the request, or null when the consumer
+     * or this launch's flow is disabled, the launch is ineligible, or no safe, complete header is available.
      * @throws ClientException when the worker is interrupted; callers must preserve interruption.
      */
     @Throws(ClientException::class)

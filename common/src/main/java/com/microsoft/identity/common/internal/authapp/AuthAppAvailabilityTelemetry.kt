@@ -49,9 +49,9 @@ internal object AuthAppAvailabilityConsumer {
 /**
  * Flow A telemetry state for one interactive span.
  *
- * The first eligible launch fixes the sign-in cohort. Only the most recently evaluated launch may
- * update outcome and duration; later WebView handoff updates that launch's outcome without changing
- * the check duration.
+ * The first eligible launch fixes the reporting cohort, not the flow decision for later launches.
+ * Only the most recently evaluated launch may update outcome and duration; later WebView handoff
+ * updates that launch's outcome without changing the check duration.
  */
 internal class AvailabilityAttempt private constructor(
     private val span: Span,
@@ -59,14 +59,14 @@ internal class AvailabilityAttempt private constructor(
     private val generation: Long
 ) {
     private class SignInState {
-        var cohort: String? = null
+        var cohortRecorded = false
         var generation = 0L
     }
 
-    fun assignCohort(flowEnabled: Boolean): String = synchronized(signIn) {
-        signIn.cohort ?: (if (flowEnabled) FLIGHT else CONTROL).also {
-            signIn.cohort = it
-            span.setAttribute(AttributeName.auth_app_availability_group.name, it)
+    fun recordCohort(flowEnabled: Boolean) = synchronized(signIn) {
+        if (!signIn.cohortRecorded) {
+            signIn.cohortRecorded = true
+            span.setAttribute(AttributeName.auth_app_availability_group.name, if (flowEnabled) FLIGHT else CONTROL)
         }
     }
 
