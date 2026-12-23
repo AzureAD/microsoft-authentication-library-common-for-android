@@ -26,6 +26,7 @@ import androidx.activity.result.ActivityResultLauncher
 import com.microsoft.identity.common.R
 import com.microsoft.identity.common.adal.internal.AuthenticationConstants.AuthorizationIntentKey.*
 import com.microsoft.identity.common.adal.internal.AuthenticationConstants.Broker.COMPANY_PORTAL_APP_PACKAGE_NAME
+import com.microsoft.identity.common.internal.authapp.AuthAppLocalHeader
 import com.microsoft.identity.common.internal.broker.BrokerValidator
 import com.microsoft.identity.common.internal.broker.PackageHelper
 import com.microsoft.identity.common.internal.ui.webview.AzureActiveDirectoryWebViewClient
@@ -229,6 +230,7 @@ class WebViewAuthorizationLifecycleContractTest {
     @Test
     fun remediationReturnDirectlyReplaysOriginalUrlAndHeadersAfterFlightDisabled() {
         whenever(flights.isFlightEnabled(CommonFlight.ENABLE_COMPLIANCE_REMEDIATION_RETURN)).thenReturn(true)
+        whenever(flights.isFlightEnabled(CommonFlight.ENABLE_AUTH_APP_AVAILABILITY_CONSUMER)).thenReturn(true)
         val brokerActivity = mock<FragmentActivity>()
         val packages = mock<PackageManager>()
         val policies = mock<DevicePolicyManager>()
@@ -256,6 +258,7 @@ class WebViewAuthorizationLifecycleContractTest {
             Mockito.mockConstruction(BrokerValidator::class.java) { validator, _ ->
                 whenever(validator.isSignedByKnownKeys(eq(COMPANY_PORTAL_APP_PACKAGE_NAME), any())).thenReturn(true)
             }.use {
+                fragment.extractState(stateWithLocalHeader())
                 DiagnosticContext.INSTANCE.requestContext[DiagnosticContext.CORRELATION_ID] = "unrelated-correlation"
                 fragment.onCreateView(inflater, null, null)
                 val client = clients.constructed().single()
@@ -263,6 +266,10 @@ class WebViewAuthorizationLifecycleContractTest {
                 verify(client).setComplianceRemediationHandler(handoff.capture())
                 val originalHeaders = argumentCaptor<HashMap<String, String>>()
                 verify(webView).loadUrl(eq(requestUrl), originalHeaders.capture())
+                assertEquals("\"user%40contoso.com\"", originalHeaders.firstValue["x-ms-authapp-local"])
+                val reusableHeaders = argumentCaptor<HashMap<String, String>>()
+                verify(client).setRequestHeaders(reusableHeaders.capture())
+                assertFalse(reusableHeaders.firstValue.containsKey("x-ms-authapp-local"))
                 assertTrue(handoff.firstValue.tryLaunch())
                 verify(launcher).launch(argThat {
                     getStringExtra("correlation_id") ==
@@ -276,10 +283,13 @@ class WebViewAuthorizationLifecycleContractTest {
                 handoff.firstValue.onRemediationActivityResult()
                 handoff.firstValue.onRemediationActivityResult()
 
-                verify(webView).loadUrl(eq(requestUrl), same(originalHeaders.firstValue))
+                val replayHeaders = argumentCaptor<HashMap<String, String>>()
+                verify(webView).loadUrl(eq(requestUrl), replayHeaders.capture())
+                assertFalse(replayHeaders.firstValue.containsKey("x-ms-authapp-local"))
+                assertEquals(headers, replayHeaders.firstValue)
                 verify(webView, never()).post(any())
                 verify(client).setRequestUrl(requestUrl)
-                verify(client).setRequestHeaders(same(originalHeaders.firstValue))
+                verify(client).setRequestHeaders(same(replayHeaders.firstValue))
                 verify(progress).visibility = View.VISIBLE
                 assertNull(fragment.result)
             }
@@ -399,6 +409,36 @@ class WebViewAuthorizationLifecycleContractTest {
         assertEquals(RawAuthorizationResult.ResultCode.CANCELLED, fragment.result!!.resultCode)
         assertTrue(fragment.finished)
         verify(webView, never()).goBack()
+    }
+
+    @Test
+    fun localAvailabilityHandleIsUsedOnlyByInitialViewAndNotSavedForRecreation() {
+        whenever(flights.isFlightEnabled(CommonFlight.ENABLE_AUTH_APP_AVAILABILITY_CONSUMER)).thenReturn(true)
+        fragment.extractState(stateWithLocalHeader())
+
+        fragment.onCreateView(inflater, null, null)
+
+        val initialHeaders = argumentCaptor<HashMap<String, String>>()
+        verify(webView).loadUrl(eq(requestUrl), initialHeaders.capture())
+        assertEquals("\"user%40contoso.com\"", initialHeaders.firstValue["x-ms-authapp-local"])
+
+        val saved = Bundle()
+        fragment.onSaveInstanceState(saved)
+        assertNull(AuthAppLocalHeader.from(saved))
+        @Suppress("UNCHECKED_CAST")
+        val savedHeaders = saved.getSerializable(REQUEST_HEADERS) as HashMap<String, String>
+        assertEquals(headers, savedHeaders)
+        assertFalse(savedHeaders.containsKey("x-ms-authapp-local"))
+
+        fragment.onDestroyView()
+        Mockito.clearInvocations(webView)
+        fragment.extractState(saved)
+        fragment.onCreateView(inflater, null, null)
+
+        verify(webView).loadUrl(requestUrl, headers)
+        verify(webView, never()).loadUrl(eq(requestUrl), argThat {
+            containsKey("x-ms-authapp-local")
+        })
     }
 
     @Test
@@ -563,6 +603,13 @@ class WebViewAuthorizationLifecycleContractTest {
         putString(REQUEST_URL, requestUrl)
         putString(REDIRECT_URI, "msauth://synthetic.app/redirect")
         putSerializable(REQUEST_HEADERS, HashMap(headers))
+    }
+
+    private fun stateWithLocalHeader(): Bundle {
+        val handle = AuthAppLocalHeader(requestUrl, "\"user%40contoso.com\"", null)
+        val carrier = Intent()
+        assertTrue(AuthAppLocalHeader.attach(carrier, handle))
+        return state().apply { putAll(carrier.extras!!) }
     }
 
     /** Captures the fragment-to-host boundary while preserving cancellation and result state. */

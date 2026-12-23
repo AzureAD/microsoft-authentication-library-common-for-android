@@ -24,6 +24,7 @@ package com.microsoft.identity.common.java.providers.microsoft.microsoftsts;
 
 import com.google.gson.annotations.Expose;
 import com.google.gson.annotations.SerializedName;
+import com.microsoft.identity.common.java.authapp.IAuthAppLocalAvailability;
 import com.microsoft.identity.common.java.exception.ClientException;
 import com.microsoft.identity.common.java.logging.Logger;
 import com.microsoft.identity.common.java.flighting.CommonFlight;
@@ -42,6 +43,7 @@ import java.util.HashMap;
 import java.util.Map;
 
 import edu.umd.cs.findbugs.annotations.SuppressFBWarnings;
+import edu.umd.cs.findbugs.annotations.Nullable;
 import lombok.Getter;
 import lombok.experimental.Accessors;
 
@@ -54,6 +56,12 @@ public class MicrosoftStsAuthorizationRequest extends MicrosoftAuthorizationRequ
     private static final long serialVersionUID = 6545759826515911472L;
 
     private static final String AUTHORIZATION_ENDPOINT = "oAuth2/v2.0/authorize";
+
+    /**
+     * In-process, request-scoped result. It must never be serialized or copied into reusable headers.
+     */
+    @Nullable
+    private transient IAuthAppLocalAvailability mAuthAppLocalAvailability;
 
     /**
      * Indicates the type of user interaction that is required. The only valid values at this time are 'login', 'none', and 'consent'.
@@ -133,6 +141,25 @@ public class MicrosoftStsAuthorizationRequest extends MicrosoftAuthorizationRequ
     @SerializedName("switch_browser")
     private final String mSwitchBrowser;
 
+    /**
+     * Installs an opaque result for this authorization request's initial embedded WebView load.
+     */
+    public synchronized void setAuthAppLocalAvailability(
+            @Nullable final IAuthAppLocalAvailability availability) {
+        mAuthAppLocalAvailability = availability;
+    }
+
+    /**
+     * Transfers this request's result to Common exactly once.
+     *
+     * @return the result previously installed for this request, or {@code null}.
+     */
+    @Nullable
+    public synchronized IAuthAppLocalAvailability takeAuthAppLocalAvailability() {
+        final IAuthAppLocalAvailability availability = mAuthAppLocalAvailability;
+        mAuthAppLocalAvailability = null;
+        return availability;
+    }
 
     public static final class Prompt {
         /**
