@@ -138,10 +138,9 @@ class AuthAppAvailabilityHelper internal constructor(
         val hostPackage = context.packageName
         val hostAllowed = when (launch.flow) {
             AuthAppAvailabilityFlow.BROKERED ->
-                BrokerData.prodBrokers.any { it.packageName.equals(hostPackage, ignoreCase = true) }
+                BrokerData.prodBrokers.any { it.packageName == hostPackage }
             AuthAppAvailabilityFlow.COMPANY_PORTAL_LOCAL ->
-                hostPackage.equals(COMPANY_PORTAL_APP_PACKAGE_NAME, ignoreCase = true) &&
-                    launch.verifiedPackage.equals(hostPackage, ignoreCase = true)
+                hostPackage == COMPANY_PORTAL_APP_PACKAGE_NAME && launch.verifiedPackage == hostPackage
         }
         if (!hostAllowed || !validator.isValidBrokerPackage(hostPackage)) return false
         return launch.flow != AuthAppAvailabilityFlow.BROKERED || launch.verifiedPackage.isNotBlank()

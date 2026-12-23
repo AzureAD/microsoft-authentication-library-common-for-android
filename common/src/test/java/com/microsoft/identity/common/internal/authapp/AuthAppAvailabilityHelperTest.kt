@@ -47,6 +47,7 @@ import org.mockito.Mockito.`when`
 import org.robolectric.RobolectricTestRunner
 import org.robolectric.annotation.Config
 import java.net.URL
+import java.util.Locale
 
 @RunWith(RobolectricTestRunner::class)
 @Config(sdk = [28])
@@ -379,6 +380,29 @@ class AuthAppAvailabilityHelperTest {
         )
 
         verifyNoInteractions(client)
+    }
+
+    @Test
+    fun evaluate_caseVariantHostOrVerifiedPackage_rejectsBeforeBrokerValidation() {
+        val context = mock(Context::class.java)
+        val validator = mock(IBrokerValidator::class.java)
+        val client = mock(AndroidAuthAppAvailabilityClient::class.java)
+        val helper = helper(context, validator, client) { true }
+        val portalVariant = COMPANY_PORTAL_APP_PACKAGE_NAME.uppercase(Locale.ROOT)
+        fun portalLaunch(verifiedHost: String) = AuthAppAvailabilityLaunch.companyPortalLocal(
+            request(), AuthorizationAgent.WEBVIEW, verifiedHost, true
+        )
+
+        `when`(context.packageName).thenReturn(BROKER_PACKAGE.uppercase(Locale.ROOT))
+        assertNull(evaluateOnWorker(helper, brokeredLaunch(request())))
+
+        `when`(context.packageName).thenReturn(portalVariant)
+        assertNull(evaluateOnWorker(helper, portalLaunch(portalVariant)))
+
+        `when`(context.packageName).thenReturn(COMPANY_PORTAL_APP_PACKAGE_NAME)
+        assertNull(evaluateOnWorker(helper, portalLaunch(portalVariant)))
+
+        verifyNoInteractions(validator, client)
     }
 
     @Test
