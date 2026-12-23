@@ -270,13 +270,14 @@ class SwitchBrowserActivity : FragmentActivity() {
      * name is blank or the version cannot be resolved.
      */
     private fun getBrowserVersion(browserPackageName: String): String {
+        val methodTag = "$TAG:getBrowserVersion"
         if (browserPackageName.isBlank()) {
             return ""
         }
         return try {
             packageManager.getPackageInfo(browserPackageName, 0).versionName.orEmpty()
         } catch (e: PackageManager.NameNotFoundException) {
-            Logger.warn("$TAG:getBrowserVersion", "Browser package not found: $browserPackageName")
+            Logger.warn(methodTag, "Browser package not found: $browserPackageName")
             ""
         }
     }

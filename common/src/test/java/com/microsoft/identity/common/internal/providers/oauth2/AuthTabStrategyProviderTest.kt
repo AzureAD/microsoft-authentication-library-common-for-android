@@ -24,15 +24,25 @@ package com.microsoft.identity.common.internal.providers.oauth2
 
 import android.os.Bundle
 import androidx.fragment.app.FragmentActivity
+import com.microsoft.identity.common.internal.ui.browser.AuthTabManager
+import com.microsoft.identity.common.java.flighting.CommonFlightsManager
+import com.microsoft.identity.common.java.flighting.IFlightsManager
+import com.microsoft.identity.common.java.flighting.IFlightsProvider
+import io.mockk.every
+import io.mockk.mockkConstructor
+import io.mockk.mockkObject
+import io.mockk.unmockkAll
+import io.mockk.verify
 import org.junit.After
 import org.junit.Assert.assertFalse
-import org.junit.Assert.assertNotNull
 import org.junit.Assert.assertNull
-import org.junit.Assert.assertSame
 import org.junit.Assert.assertTrue
 import org.junit.Test
 import org.junit.runner.RunWith
+import org.mockito.kotlin.any
+import org.mockito.kotlin.doReturn
 import org.mockito.kotlin.mock
+import org.robolectric.Robolectric
 import org.robolectric.RobolectricTestRunner
 import org.robolectric.RuntimeEnvironment
 
@@ -42,46 +52,99 @@ import org.robolectric.RuntimeEnvironment
 @RunWith(RobolectricTestRunner::class)
 class AuthTabStrategyProviderTest {
 
+    private val browserPackage = "com.test.browser"
+
     @After
     fun tearDown() {
-        AuthTabStrategyProvider.resetForTest()
+        unmockkAll()
+        CommonFlightsManager.resetFlightsManager()
     }
 
     @Test
-    fun defaults_returnUnavailableAndNoStrategy() {
-        val context = RuntimeEnvironment.getApplication()
-        val activity = mock<FragmentActivity>()
+    fun authTabApiPresent_whenBrowser19OnClasspath() {
+        assertTrue(AuthTabStrategyProvider.isAuthTabApiPresent())
+    }
 
-        assertFalse(AuthTabStrategyProvider.isAvailable())
-        assertFalse(AuthTabStrategyProvider.isAuthTabSupported(context, "com.test.browser"))
+    @Test
+    fun isClassPresent_returnsFalse_whenClassMissing() {
+        // Models an app shipping androidx.browser < 1.9.0, where AuthTabIntent does not exist.
+        assertFalse(
+            AuthTabStrategyProvider.isClassPresent(
+                "androidx.browser.auth.DoesNotExist",
+                javaClass.classLoader
+            )
+        )
+    }
+
+    @Test
+    fun isClassPresent_returnsFalse_whenClassFailsToLink() {
+        // Models an incompatible (e.g. pre-release) androidx.browser whose classes fail to link.
+        val failingLoader = object : ClassLoader(null) {
+            override fun loadClass(name: String?, resolve: Boolean): Class<*> =
+                throw NoClassDefFoundError(name)
+        }
+
+        assertFalse(AuthTabStrategyProvider.isClassPresent("androidx.browser.auth.AuthTabIntent", failingLoader))
+    }
+
+    @Test
+    fun enabledAndBrowserSupportsAuthTab_returnsSupportedAndAuthTabStrategy() {
+        mockkObject(AuthTabManager)
+        every { AuthTabManager.isSupported(any(), browserPackage) } returns true
+        // Strategies register an ActivityResult launcher, which must happen before STARTED.
+        val activity = Robolectric.buildActivity(FragmentActivity::class.java).create().get()
+
+        assertTrue(AuthTabStrategyProvider.isAuthTabSupported(RuntimeEnvironment.getApplication(), browserPackage))
+        val strategy = AuthTabStrategyProvider.createStrategy(activity) { _: Bundle -> }
+        assertTrue(strategy is AuthTabLaunchStrategy)
+        strategy!!.cleanup()
+    }
+
+    @Test
+    fun createStrategy_returnsNull_whenAuthTabApiFailsToLink() {
+        // Models an androidx.browser snapshot whose Auth Tab API signature differs from 1.9.0.
+        mockkConstructor(AuthTabManager::class)
+        every { anyConstructed<AuthTabManager>().registerLauncher(any(), any()) } throws
+            NoSuchMethodError("registerActivityResultLauncher")
+        val activity = Robolectric.buildActivity(FragmentActivity::class.java).create().get()
+
         assertNull(AuthTabStrategyProvider.createStrategy(activity) { _: Bundle -> })
     }
 
     @Test
-    fun register_delegatesSupportAndFactory() {
-        val activity = mock<FragmentActivity>()
-        val strategy = mock<BrowserLaunchStrategy>()
-        var supportCheckCalled = false
-        var factoryCalled = false
+    fun enabledButBrowserDoesNotSupportAuthTab_returnsUnsupported() {
+        mockkObject(AuthTabManager)
+        every { AuthTabManager.isSupported(any(), any()) } returns false
 
-        AuthTabStrategyProvider.register(
-            factory = { _, _ ->
-                factoryCalled = true
-                strategy
-            },
-            isSupported = { _, packageName ->
-                supportCheckCalled = true
-                packageName == "com.test.browser"
-            }
-        )
+        assertFalse(AuthTabStrategyProvider.isAuthTabSupported(RuntimeEnvironment.getApplication(), browserPackage))
+    }
 
-        assertTrue(AuthTabStrategyProvider.isAvailable())
-        assertTrue(AuthTabStrategyProvider.isAuthTabSupported(RuntimeEnvironment.getApplication(), "com.test.browser"))
-        assertTrue(supportCheckCalled)
+    @Test
+    fun flightDisabled_returnsUnsupportedAndNoStrategy() {
+        setAllFlights(enabled = false)
+        mockkObject(AuthTabManager)
 
-        val createdStrategy = AuthTabStrategyProvider.createStrategy(activity) { _: Bundle -> }
-        assertNotNull(createdStrategy)
-        assertTrue(factoryCalled)
-        assertSame(strategy, createdStrategy)
+        assertFalse(AuthTabStrategyProvider.isAuthTabSupported(RuntimeEnvironment.getApplication(), browserPackage))
+        assertNull(AuthTabStrategyProvider.createStrategy(mock<FragmentActivity>()) { _: Bundle -> })
+        verify(exactly = 0) { AuthTabManager.isSupported(any(), any()) }
+    }
+
+    @Test
+    fun authTabApiMissing_returnsUnsupportedAndNoStrategy() {
+        mockkObject(AuthTabStrategyProvider, AuthTabManager)
+        every { AuthTabStrategyProvider.isAuthTabApiPresent() } returns false
+
+        assertFalse(AuthTabStrategyProvider.isAuthTabSupported(RuntimeEnvironment.getApplication(), browserPackage))
+        assertNull(AuthTabStrategyProvider.createStrategy(mock<FragmentActivity>()) { _: Bundle -> })
+        verify(exactly = 0) { AuthTabManager.isSupported(any(), any()) }
+    }
+
+    private fun setAllFlights(enabled: Boolean) {
+        val provider = mock<IFlightsProvider> { on { isFlightEnabled(any()) } doReturn enabled }
+        val manager = object : IFlightsManager {
+            override fun getFlightsProvider(waitForConfigsWithTimeoutInMs: Long) = provider
+            override fun getFlightsProviderForTenant(tenantId: String, waitForConfigsWithTimeoutInMs: Long) = provider
+        }
+        CommonFlightsManager.initializeCommonFlightsManager(manager)
     }
 }

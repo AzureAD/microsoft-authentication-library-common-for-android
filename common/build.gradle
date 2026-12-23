@@ -232,6 +232,18 @@ android {
     }
 }
 
+// Compiles against androidx.browser 1.9.0 (Auth Tab API) while shipping 1.7.0. Only browser is forced;
+// AGP's consistent resolution still pins every other library to its runtime version, so Common cannot
+// compile against newer transitive APIs (e.g. androidx.core from browser 1.9.0) that consumers may lack.
+// Runs after AGP has wired consistent resolution for each variant.
+afterEvaluate {
+    configurations.matching {
+        it.name.endsWith("CompileClasspath") && !it.name.contains("UnitTest") && !it.name.contains("AndroidTest")
+    }.configureEach {
+        resolutionStrategy.force "androidx.browser:browser:1.9.0"
+    }
+}
+
 dependencies {
     implementation "androidx.webkit:webkit:$rootProject.ext.webkitVersion"
     testImplementation project(path: ':testutils')
@@ -265,6 +277,12 @@ dependencies {
     implementation "com.squareup.moshi:moshi:$rootProject.ext.moshiVersion"
     implementation "com.squareup.moshi:moshi-adapters:$rootProject.ext.moshiAdaptersVersion"
     implementation "androidx.browser:browser:$rootProject.ext.browserVersion"
+    // Compile-only so Common can use the Auth Tab API without forcing consumers onto browser 1.9.0,
+    // which requires compileSdk 36. Auth Tab is used only when the app ships browser >= 1.9.0
+    // at runtime (see AuthTabStrategyProvider). Forced on main compile classpaths (see afterEvaluate above),
+    // otherwise AGP's consistent resolution would pin it to the runtime 1.7.0 version.
+    compileOnly "androidx.browser:browser:1.9.0"
+    testImplementation "androidx.browser:browser:1.9.0"
     implementation "androidx.core:core:$rootProject.ext.androidxCoreVersion"
     implementation "androidx.constraintlayout:constraintlayout:$rootProject.ext.constraintLayoutVersion"
     //For Executive Order work

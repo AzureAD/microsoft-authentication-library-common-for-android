@@ -161,6 +161,17 @@ public enum CommonFlight implements IFlightConfig {
             type = FlagType.KILL_SWITCH)
     SWITCH_BROWSER_PROTOCOL_REQUIRES_STATE("SwitchBrowserProtocolRequiresState", true),
 
+    /**
+     * Kill switch for using Auth Tab (androidx.browser 1.9.0+) in the switch browser protocol.
+     * Auth Tab returns the resume redirect to the calling app directly, avoiding Chrome's app
+     * chooser when the caller is itself a browser (e.g. Edge). Only takes effect when the app
+     * ships androidx.browser >= 1.9.0 at runtime; otherwise Custom Tabs are used.
+     */
+    @FlightMeta(
+            owner = "mchand",
+            type = FlagType.KILL_SWITCH)
+    ENABLE_AUTH_TAB_FOR_SWITCH_BROWSER("EnableAuthTabForSwitchBrowser", true),
+
     /** Flight to enable the new key generation without PURPOSE_WRAP_KEY. Default is true.
      * This is applicable for API >= 23
      */

@@ -91,3 +91,9 @@
 -dontwarn com.google.auto.value.AutoValue$CopyAnnotations
 -dontwarn com.google.auto.value.AutoValue
 -dontwarn com.google.auto.value.extension.memoized.Memoized
+
+# Common compiles against androidx.browser 1.9.0 Auth Tab APIs but only uses them when the app ships
+# browser >= 1.9.0 (detected by class name in AuthTabStrategyProvider). Apps on older versions won't
+# have these classes.
+-dontwarn androidx.browser.auth.**
+-keepnames class androidx.browser.auth.AuthTabIntent

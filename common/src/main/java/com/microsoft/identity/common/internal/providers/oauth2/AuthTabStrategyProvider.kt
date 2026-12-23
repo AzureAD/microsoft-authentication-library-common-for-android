@@ -25,70 +25,77 @@ package com.microsoft.identity.common.internal.providers.oauth2
 import android.content.Context
 import android.os.Bundle
 import androidx.fragment.app.FragmentActivity
+import com.microsoft.identity.common.internal.ui.browser.AuthTabManager
+import com.microsoft.identity.common.java.flighting.CommonFlight
+import com.microsoft.identity.common.java.flighting.CommonFlightsManager
 import com.microsoft.identity.common.logging.Logger
 
 /**
- * Registry for Auth Tab strategy integration provided by consumers outside Common.
+ * Decides whether the switch browser flow can use Auth Tab and creates its strategy.
  *
- * Common intentionally does not depend on browser 1.9.0 APIs, so external modules register
- * support checks and strategy creation here.
+ * Common compiles against androidx.browser 1.9.0 (compileOnly) but ships 1.7.0, so consumers are
+ * not forced to raise compileSdk. Auth Tab is therefore used only when the app has browser >= 1.9.0
+ * on its runtime classpath; otherwise the caller falls back to Custom Tabs. Classes referencing the
+ * Auth Tab API ([AuthTabManager], [AuthTabLaunchStrategy]) must only be touched after [isEnabled].
  */
 object AuthTabStrategyProvider {
 
-    /**
-     * Immutable holder so both callbacks are published atomically through a single
-     * volatile reference. This prevents readers from observing a half-registered
-     * state where, for example, [isAvailable] returns true while
-     * [isAuthTabSupported] still sees a null support checker.
-     */
-    private data class Registration(
-        val strategyFactory: (FragmentActivity, (Bundle) -> Unit) -> BrowserLaunchStrategy,
-        val supportChecker: (Context, String) -> Boolean
-    )
+    private const val AUTH_TAB_INTENT_CLASS = "androidx.browser.auth.AuthTabIntent"
 
-    @Volatile
-    private var registration: Registration? = null
+    private val TAG = AuthTabStrategyProvider::class.java.simpleName
 
-    private val tag = AuthTabStrategyProvider::class.java.simpleName
-
-    /**
-     * Registers Auth Tab strategy creation and support checking callbacks.
-     *
-     * Both callbacks become visible to other threads atomically.
-     */
-    fun register(
-        factory: (FragmentActivity, (Bundle) -> Unit) -> BrowserLaunchStrategy,
-        isSupported: (Context, String) -> Boolean
-    ) {
-        registration = Registration(factory, isSupported)
-        Logger.info("$tag:register", "Auth Tab strategy provider registered")
+    private val authTabApiPresent: Boolean by lazy {
+        isClassPresent(AUTH_TAB_INTENT_CLASS, AuthTabStrategyProvider::class.java.classLoader)
     }
 
     /**
-     * Returns true if Auth Tab is supported for the provided browser package.
+     * Returns true if Auth Tab is enabled and supported by the provided browser package.
      */
-    fun isAuthTabSupported(context: Context, browserPackage: String): Boolean {
-        val current = registration ?: return false
-        return current.supportChecker(context, browserPackage)
-    }
+    fun isAuthTabSupported(context: Context, browserPackage: String): Boolean =
+        isEnabled() && AuthTabManager.isSupported(context, browserPackage)
 
     /**
-     * Creates an Auth Tab browser launch strategy if registered.
+     * Creates an [AuthTabLaunchStrategy], or returns null if Auth Tab is not enabled or the app's
+     * androidx.browser is binary-incompatible with the 1.9.0 API Common compiles against.
      */
     fun createStrategy(
         activity: FragmentActivity,
         onResult: (Bundle) -> Unit
     ): BrowserLaunchStrategy? {
-        val current = registration ?: return null
-        return current.strategyFactory(activity, onResult)
+        val methodTag = "$TAG:createStrategy"
+        if (!isEnabled()) return null
+        return try {
+            AuthTabLaunchStrategy(activity, onResult)
+        } catch (e: LinkageError) {
+            // e.g. an unreleased androidx.browser snapshot changed an Auth Tab API signature.
+            Logger.warn(methodTag, "Auth Tab API failed to link: ${e.javaClass.simpleName}")
+            null
+        }
     }
 
     /**
-     * Returns true if an Auth Tab strategy factory has been registered.
+     * Returns true if the Auth Tab API is present at runtime and the kill switch is on.
      */
-    fun isAvailable(): Boolean = registration != null
+    internal fun isEnabled(): Boolean =
+        isAuthTabApiPresent() && CommonFlightsManager.getFlightsProvider()
+            .isFlightEnabled(CommonFlight.ENABLE_AUTH_TAB_FOR_SWITCH_BROWSER)
 
-    internal fun resetForTest() {
-        registration = null
+    internal fun isAuthTabApiPresent(): Boolean = authTabApiPresent
+
+    /**
+     * Returns true if [className] can be loaded from [classLoader] without initializing it.
+     */
+    internal fun isClassPresent(className: String, classLoader: ClassLoader?): Boolean {
+        val methodTag = "$TAG:isClassPresent"
+        return try {
+            Class.forName(className, false, classLoader)
+            true
+        } catch (e: ClassNotFoundException) {
+            Logger.info(methodTag, "$className not present at runtime.")
+            false
+        } catch (e: LinkageError) {
+            Logger.warn(methodTag, "$className failed to link: ${e.javaClass.simpleName}")
+            false
+        }
     }
 }

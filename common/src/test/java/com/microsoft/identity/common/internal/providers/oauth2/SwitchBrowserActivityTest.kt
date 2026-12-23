@@ -26,6 +26,7 @@ import android.content.Context
 import android.content.Intent
 import com.microsoft.identity.common.adal.internal.AuthenticationConstants.Broker
 import com.microsoft.identity.common.adal.internal.AuthenticationConstants.SWITCH_BROWSER
+import com.microsoft.identity.common.internal.ui.browser.AuthTabManager
 import io.mockk.every
 import io.mockk.just
 import io.mockk.mockk
@@ -124,15 +125,32 @@ class SwitchBrowserActivityTest {
     }
 
     @Test
-    fun onCreate_fallsBackToCustomTabsStrategy_whenNoAuthTabProviderRegistered() {
-        // No consumer (e.g. Broker) has registered an Auth Tab provider in this process.
-        AuthTabStrategyProvider.resetForTest()
+    fun onCreate_fallsBackToCustomTabsStrategy_whenAuthTabApiMissing() {
+        // The app ships androidx.browser < 1.9.0, so the Auth Tab API is not on the classpath.
+        mockkObject(AuthTabStrategyProvider, AuthTabManager)
+        every { AuthTabStrategyProvider.isAuthTabApiPresent() } returns false
         mockkConstructor(CustomTabsLaunchStrategy::class)
         every { anyConstructed<CustomTabsLaunchStrategy>().launch() } just runs
 
         Robolectric.buildActivity(SwitchBrowserActivity::class.java, getIntent()).create()
 
-        Assert.assertFalse(AuthTabStrategyProvider.isAvailable())
+        // No class that references the Auth Tab API may be touched, or a 1.7.0 app would crash.
+        verify(exactly = 0) { AuthTabManager.isSupported(any(), any()) }
+        verify(exactly = 0) { AuthTabStrategyProvider.createStrategy(any(), any()) }
+        verify(exactly = 1) { anyConstructed<CustomTabsLaunchStrategy>().launch() }
+    }
+
+    @Test
+    fun onCreate_fallsBackToCustomTabsStrategy_whenBrowserHasNoAuthTabSupport() {
+        // Real provider and AuthTabManager: no installed browser exposes a CustomTabsService,
+        // so the real Auth Tab support check returns false.
+        mockkObject(AuthTabManager)
+        mockkConstructor(CustomTabsLaunchStrategy::class)
+        every { anyConstructed<CustomTabsLaunchStrategy>().launch() } just runs
+
+        Robolectric.buildActivity(SwitchBrowserActivity::class.java, getIntent()).create()
+
+        verify(exactly = 1) { AuthTabManager.isSupported(any(), "com.test.browser") }
         verify(exactly = 1) { anyConstructed<CustomTabsLaunchStrategy>().launch() }
     }
 
