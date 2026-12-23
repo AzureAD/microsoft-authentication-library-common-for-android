@@ -1130,6 +1130,12 @@ public class WebViewAuthorizationFragment extends AuthorizationFragment {
     }
 
     class AuthorizationCompletionCallback implements IAuthorizationCompletionCallback {
+        @Nullable
+        @Override
+        public String getOriginalAuthorizationRequestUrl() {
+            return mAuthorizationRequestUrl;
+        }
+
         @Override
         public void onChallengeResponseReceived(@NonNull final RawAuthorizationResult response) {
             final String methodTag = TAG + ":onChallengeResponseReceived";

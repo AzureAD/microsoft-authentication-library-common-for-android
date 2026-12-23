@@ -28,6 +28,28 @@ package com.microsoft.identity.common.java.opentelemetry;
  */
 public enum AttributeName {
     /**
+     * Supplied redirect URI. Native caller diagnostics emit only package/certificate-form URIs.
+     */
+    redirect_uri,
+
+    /**
+     * Exact native redirect URI constructed by the platform for the installed caller.
+     */
+    expected_redirect_uri,
+
+    /**
+     * Native comparison result: match, broker_redirect_match, bypassed, missing_redirect, expected_redirect_unavailable,
+     * scheme_mismatch, package_component_mismatch, certificate_component_mismatch,
+     * unexpected_uri_components, or representation_mismatch. Does not change validation.
+     */
+    redirect_validation_result,
+
+    /**
+     * Whether the supplied URI was omitted from native diagnostics because it was not safe to emit.
+     */
+    redirect_uri_redacted,
+
+    /**
      * The length of the response body returned from network request.
      */
     response_body_length,
@@ -798,6 +820,30 @@ public enum AttributeName {
      * Passkey operation type (e.g., registration, authentication).
      */
     passkey_operation_type,
+
+    /** Whether both endpoint inventories are configured. Boolean. DataClassification: SystemMetadata. */
+    passkey_endpoint_policy_configured,
+
+    /** Original-request endpoint verdict (PasskeyEndpointPolicy.Result). DataClassification: SystemMetadata. */
+    passkey_incoming_endpoint_result,
+
+    /** Response endpoint verdict (PasskeyEndpointPolicy.Result). DataClassification: SystemMetadata. */
+    passkey_submit_endpoint_result,
+
+    /** AAD_CLOUD, OTHER or UNAVAILABLE; never a host name. DataClassification: SystemMetadata. */
+    passkey_incoming_host_class,
+
+    /** AAD_CLOUD, OTHER or UNAVAILABLE; never a host name. DataClassification: SystemMetadata. */
+    passkey_submit_host_class,
+
+    /** CREDENTIAL, OTHER or UNAVAILABLE; never a raw path. DataClassification: SystemMetadata. */
+    passkey_submit_route_class,
+
+    /** Effective enforcement at admission. Boolean. DataClassification: SystemMetadata. */
+    passkey_endpoint_policy_enforced,
+
+    /** ALLOW, WOULD_REJECT or BLOCK. DataClassification: SystemMetadata. */
+    passkey_endpoint_policy_action,
 
     /**
      * Passkey DOM exception name (if any).
