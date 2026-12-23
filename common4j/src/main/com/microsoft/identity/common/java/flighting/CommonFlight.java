@@ -572,6 +572,26 @@ public enum CommonFlight implements IFlightConfig {
     ENFORCE_PKEYAUTH_SUBMIT_URL_ORIGIN_VALIDATION("EnforcePKeyAuthSubmitUrlOriginValidation", false),
 
     /**
+     * Observes native PassKey endpoint policy before provider selection. Default on.
+     * When off, skip policy evaluation, telemetry and enforcement entirely.
+     */
+    @FlightMeta(
+            owner = "prsaminathan",
+            type = FlagType.KILL_SWITCH,
+            premortem = "docs/premortem/PASSKEY_ENDPOINT_POLICY-Premortem.md")
+    ENABLE_PASSKEY_ENDPOINT_POLICY_OBSERVATION("EnablePasskeyEndpointPolicyObservation", true),
+
+    /**
+     * Rejects unsupported native PassKey endpoints before provider selection. Default off.
+     * Only effective while ENABLE_PASSKEY_ENDPOINT_POLICY_OBSERVATION is enabled.
+     */
+    @FlightMeta(
+            owner = "prsaminathan",
+            type = FlagType.RELEASE,
+            premortem = "docs/premortem/PASSKEY_ENDPOINT_POLICY-Premortem.md")
+    ENFORCE_PASSKEY_ENDPOINT_POLICY("EnforcePasskeyEndpointPolicy", false),
+
+    /**
      * Kill switch for omitting refresh token records when serializing account lists into a broker
      * accounts result bundle in {@code MsalBrokerResultAdapter#bundleFromAccounts}. Enabled by
      * default; disable via ECS to restore legacy serialization if needed.

@@ -66,6 +66,7 @@ import com.microsoft.identity.common.internal.ui.webview.authux.AuthUxBridgeSess
 import com.microsoft.identity.common.internal.broker.PackageHelper;
 import com.microsoft.identity.common.internal.fido.FidoChallenge;
 import com.microsoft.identity.common.internal.fido.AuthFidoChallengeHandler;
+import com.microsoft.identity.common.internal.fido.PasskeyEndpointPolicy;
 import com.microsoft.identity.common.internal.fido.IFidoManager;
 import com.microsoft.identity.common.internal.fido.LegacyFido2ApiManager;
 import com.microsoft.identity.common.internal.fido.FidoManagerFactory;
@@ -780,6 +781,10 @@ public class AzureActiveDirectoryWebViewClient extends OAuth2WebViewClient {
             } else if (isPasskeyUrl(formattedURL)) {
                 Logger.info(methodTag,"WebView detected request for passkey protocol.");
                 final FidoChallenge challenge = FidoChallenge.createFromRedirectUri(url);
+                if (CommonFlightsManager.INSTANCE.getFlightsProvider()
+                        .isFlightEnabled(CommonFlight.ENABLE_PASSKEY_ENDPOINT_POLICY_OBSERVATION)) {
+                    evaluatePasskeyEndpointPolicy(challenge);
+                }
                 final Activity currentActivity = getActivity();
                 final Context oTelContext = currentActivity instanceof AuthorizationActivity ? ((AuthorizationActivity)currentActivity).getOtelContext() : null;
                 // The legacyManager should only be getting added if the device is on Android 13 or lower and the library is MSAL/OneAuth with fragment or dialog mode.
@@ -934,6 +939,39 @@ public class AzureActiveDirectoryWebViewClient extends OAuth2WebViewClient {
             view.stopLoading();
         }
         return true;
+    }
+
+
+    /**
+     * Evaluates the original authorization-request URL and challenge submit endpoint before
+     * passkey provider selection, recording the policy results in a dedicated span.
+     * The request-owned callback supplies the original URL independently of mutable navigation
+     * state, including switch-browser continuations.
+     * <p>
+     * The caller gates this method on {@link CommonFlight#ENABLE_PASSKEY_ENDPOINT_POLICY_OBSERVATION}.
+     * When {@link CommonFlight#ENFORCE_PASSKEY_ENDPOINT_POLICY} is disabled, policy mismatches are
+     * observed without changing challenge processing. When enabled, mismatches throw before any
+     * provider is selected or challenge response is sent. The span is always ended.
+     *
+     * @param challenge the parsed passkey challenge whose submit endpoint is evaluated
+     * @throws ClientException if enforcement is enabled and either endpoint violates the policy
+     */
+    private void evaluatePasskeyEndpointPolicy(@NonNull final FidoChallenge challenge) throws ClientException {
+        final boolean enforced = CommonFlightsManager.INSTANCE.getFlightsProvider()
+                .isFlightEnabled(CommonFlight.ENFORCE_PASSKEY_ENDPOINT_POLICY);
+        final Span span = createSpanWithAttributesFromParent(SpanName.ProcessPasskeyEndpointPolicy.name());
+        try {
+            PasskeyEndpointPolicy.DEFAULT.evaluateAndRecord(
+                    getCompletionCallback().getOriginalAuthorizationRequestUrl(),
+                    challenge, span, enforced);
+            span.setStatus(StatusCode.OK);
+        } catch (final ClientException exception) {
+            span.recordException(exception);
+            span.setStatus(StatusCode.ERROR);
+            throw exception;
+        } finally {
+            span.end();
+        }
     }
 
     /**
