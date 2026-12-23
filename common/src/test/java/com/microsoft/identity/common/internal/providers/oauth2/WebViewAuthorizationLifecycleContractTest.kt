@@ -259,6 +259,7 @@ class WebViewAuthorizationLifecycleContractTest {
                 whenever(validator.isSignedByKnownKeys(eq(COMPANY_PORTAL_APP_PACKAGE_NAME), any())).thenReturn(true)
             }.use {
                 fragment.extractState(stateWithLocalHeader())
+                DiagnosticContext.INSTANCE.requestContext[DiagnosticContext.CORRELATION_ID] = "unrelated-correlation"
                 fragment.onCreateView(inflater, null, null)
                 val client = clients.constructed().single()
                 val handoff = argumentCaptor<ComplianceRemediationHandler>()
@@ -270,6 +271,10 @@ class WebViewAuthorizationLifecycleContractTest {
                 verify(client).setRequestHeaders(reusableHeaders.capture())
                 assertFalse(reusableHeaders.firstValue.containsKey("x-ms-authapp-local"))
                 assertTrue(handoff.firstValue.tryLaunch())
+                verify(launcher).launch(argThat {
+                    getStringExtra("correlation_id") ==
+                        state().getString(DiagnosticContext.CORRELATION_ID)
+                })
                 client.setRequestUrl("https://synthetic.example/remediation")
                 client.setRequestHeaders(hashMapOf("different-header" to "different-value"))
                 Mockito.clearInvocations(webView, client, progress)
