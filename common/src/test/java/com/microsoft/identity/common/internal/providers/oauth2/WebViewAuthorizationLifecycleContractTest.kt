@@ -256,6 +256,7 @@ class WebViewAuthorizationLifecycleContractTest {
             Mockito.mockConstruction(BrokerValidator::class.java) { validator, _ ->
                 whenever(validator.isSignedByKnownKeys(eq(COMPANY_PORTAL_APP_PACKAGE_NAME), any())).thenReturn(true)
             }.use {
+                DiagnosticContext.INSTANCE.requestContext[DiagnosticContext.CORRELATION_ID] = "unrelated-correlation"
                 fragment.onCreateView(inflater, null, null)
                 val client = clients.constructed().single()
                 val handoff = argumentCaptor<ComplianceRemediationHandler>()
@@ -263,6 +264,10 @@ class WebViewAuthorizationLifecycleContractTest {
                 val originalHeaders = argumentCaptor<HashMap<String, String>>()
                 verify(webView).loadUrl(eq(requestUrl), originalHeaders.capture())
                 assertTrue(handoff.firstValue.tryLaunch())
+                verify(launcher).launch(argThat {
+                    getStringExtra("correlation_id") ==
+                        state().getString(DiagnosticContext.CORRELATION_ID)
+                })
                 client.setRequestUrl("https://synthetic.example/remediation")
                 client.setRequestHeaders(hashMapOf("different-header" to "different-value"))
                 Mockito.clearInvocations(webView, client, progress)
