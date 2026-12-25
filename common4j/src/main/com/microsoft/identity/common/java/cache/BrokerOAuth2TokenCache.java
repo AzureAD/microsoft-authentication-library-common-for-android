@@ -28,6 +28,8 @@ import com.microsoft.identity.common.java.flighting.CommonFlight;
 import com.microsoft.identity.common.java.flighting.CommonFlightsManager;
 import com.microsoft.identity.common.java.interfaces.INameValueStorage;
 import com.microsoft.identity.common.java.interfaces.IPlatformComponents;
+import com.microsoft.identity.common.java.interfaces.IStorageSupplier;
+import com.microsoft.identity.common.java.interfaces.ITransactionalStorageSupplier;
 import com.microsoft.identity.common.java.opentelemetry.AttributeName;
 import com.microsoft.identity.common.java.opentelemetry.OTelUtility;
 import com.microsoft.identity.common.java.opentelemetry.SpanExtension;
@@ -1803,6 +1805,10 @@ public class BrokerOAuth2TokenCache
     /**
      * Determines which cache implementation to use based on flighting.
      * <p>
+     * Transactional suppliers always use the durable storage directly, bypassing the process-local
+     * cache and its store-name-only registry. Storage failures therefore propagate to the caller
+     * and updates committed by another process remain visible.
+     * <p>
      * When the flight {@code USE_IN_MEMORY_CACHE_FOR_ACCOUNTS_AND_CREDENTIALS} is enabled,
      * returns a shared, cached instance of {@link SharedPreferencesAccountCredentialCacheWithMemoryCache}
      * for the given storage, improving performance by reusing the in-memory cache layer across cache instances.
@@ -1817,10 +1823,17 @@ public class BrokerOAuth2TokenCache
      * Lifecycle: Returned cached instances are never removed from the static map.
      *
      * @return A cached shared in-memory cache instance (flight enabled) or a new
-     *         non-cached instance (flight disabled).
+     *         non-cached instance (flight disabled or transactional supplier).
      */
     public static IAccountCredentialCache getCacheToBeUsed(@NonNull final IPlatformComponents components,
                                                            final String storeName) {
+        final IStorageSupplier supplier = components.getStorageSupplier();
+        if (supplier instanceof ITransactionalStorageSupplier) {
+            return new SharedPreferencesAccountCredentialCache(
+                    new CacheKeyValueDelegate(),
+                    supplier.getEncryptedNameValueStore(storeName, String.class)
+            );
+        }
         final boolean isFlightEnabled = CommonFlightsManager.INSTANCE
                 .getFlightsProvider()
                 .isFlightEnabled(CommonFlight.USE_IN_MEMORY_CACHE_FOR_ACCOUNTS_AND_CREDENTIALS);
