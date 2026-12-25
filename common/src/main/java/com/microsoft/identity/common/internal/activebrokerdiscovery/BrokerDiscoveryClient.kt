@@ -76,6 +76,8 @@ class BrokerDiscoveryClient(private val brokerCandidates: Set<BrokerData>,
         const val ACTIVE_BROKER_PACKAGE_NAME_BUNDLE_KEY = "ACTIVE_BROKER_PACKAGE_NAME_BUNDLE_KEY"
         const val ACTIVE_BROKER_SIGNING_CERTIFICATE_THUMBPRINT_BUNDLE_KEY =
             "ACTIVE_BROKER_SIGNING_CERTIFICATE_THUMBPRINT_BUNDLE_KEY"
+        const val BROKER_DISCOVERY_PROTOCOL_VERSION_BUNDLE_KEY =
+            "BROKER_DISCOVERY_PROTOCOL_VERSION_BUNDLE_KEY"
 
         const val FORCE_TRIGGER_BROKER_DISCOVERY_BUNDLE_KEY =
             "FORCE_TRIGGER_BROKER_DISCOVERY_BUNDLE_KEY"
@@ -108,14 +110,24 @@ class BrokerDiscoveryClient(private val brokerCandidates: Set<BrokerData>,
          **/
         private val classLevelLock = Mutex()
 
+        private data class BrokerQueryOutcome(
+            val brokerData: BrokerData?,
+            val candidateCount: Int,
+            val protocolVersion: String
+        )
+
+        private data class BrokerIpcResponse(
+            val brokerData: BrokerData,
+            val protocolVersion: String
+        )
+
         /**
          * Performs an IPC operation to get a result from the provided [brokerCandidates].
          *
          * @param brokerCandidates          the candidate(s) to query from.
          * @param ipcStrategy               the ipc mechanism to query with.
          * @param isPackageInstalled        a method which returns true if the provided [BrokerData] is installed.
-         * @param shouldStopQueryForAWhile  a method which, if invoked, will force [BrokerDiscoveryClient]
-         *                                  to skip the IPC discovery process for a while.
+         * @param isValidBroker             a method which returns true if the provided [BrokerData] contains a matching signature hash.
          **/
         internal suspend fun queryFromBroker(
             brokerCandidates: Set<BrokerData>,
@@ -123,22 +135,45 @@ class BrokerDiscoveryClient(private val brokerCandidates: Set<BrokerData>,
             isPackageInstalled: (BrokerData) -> Boolean,
             isValidBroker: (BrokerData) -> Boolean
         ): BrokerData? {
+            return queryFromBrokerWithMetadata(
+                brokerCandidates = brokerCandidates,
+                ipcStrategy = ipcStrategy,
+                isPackageInstalled = isPackageInstalled,
+                isValidBroker = isValidBroker,
+                extractProtocolVersion = false
+            ).brokerData
+        }
+
+        private suspend fun queryFromBrokerWithMetadata(
+            brokerCandidates: Set<BrokerData>,
+            ipcStrategy: IIpcStrategy,
+            isPackageInstalled: (BrokerData) -> Boolean,
+            isValidBroker: (BrokerData) -> Boolean,
+            extractProtocolVersion: Boolean
+        ): BrokerQueryOutcome {
             return coroutineScope {
                 val installedCandidates =
                     brokerCandidates.filter(isPackageInstalled).filter(isValidBroker)
                 val deferredResults = installedCandidates.map { candidate ->
                     async(dispatcher) {
-                        return@async makeRequest(candidate, ipcStrategy)
+                        return@async makeRequest(candidate, ipcStrategy, extractProtocolVersion)
                     }
                 }
-                return@coroutineScope deferredResults.awaitAll().filterNotNull().firstOrNull()
+                val winningResponse = deferredResults.awaitAll().filterNotNull().firstOrNull()
+                return@coroutineScope BrokerQueryOutcome(
+                    brokerData = winningResponse?.brokerData,
+                    candidateCount = installedCandidates.size,
+                    protocolVersion = winningResponse?.protocolVersion
+                        ?: BrokerDiscoveryTelemetryHelper.PROTOCOL_VERSION_UNRESOLVED
+                )
             }
         }
 
         private fun makeRequest(
             candidate: BrokerData,
-            ipcStrategy: IIpcStrategy
-        ): BrokerData? {
+            ipcStrategy: IIpcStrategy,
+            extractProtocolVersion: Boolean
+        ): BrokerIpcResponse? {
             val methodTag = "$TAG:makeRequest"
             val operationBundle = BrokerOperationBundle(
                 BrokerOperationBundle.Operation.BROKER_DISCOVERY_FROM_SDK,
@@ -148,7 +183,15 @@ class BrokerDiscoveryClient(private val brokerCandidates: Set<BrokerData>,
 
             return try {
                 val result = ipcStrategy.communicateToBroker(operationBundle)
-                extractResult(result, forceTriggerDiscoveryFlow = false)
+                val brokerData = extractResult(result, forceTriggerDiscoveryFlow = false) ?: return null
+                val protocolVersion = if (extractProtocolVersion) {
+                    BrokerDiscoveryTelemetryHelper.sanitizeProtocolVersion(
+                        result?.getString(BROKER_DISCOVERY_PROTOCOL_VERSION_BUNDLE_KEY)
+                    )
+                } else {
+                    BrokerDiscoveryTelemetryHelper.PROTOCOL_VERSION_UNRESOLVED
+                }
+                BrokerIpcResponse(brokerData, protocolVersion)
             } catch (t: Throwable) {
                 if (t is BrokerCommunicationException &&
                     BrokerCommunicationException.Category.OPERATION_NOT_SUPPORTED_ON_SERVER_SIDE == t.category
@@ -240,7 +283,25 @@ class BrokerDiscoveryClient(private val brokerCandidates: Set<BrokerData>,
 
     @kotlin.jvm.Throws(ClientException::class)
     override fun forceBrokerRediscovery(brokerCandidate: BrokerData): BrokerData {
+        if (!BrokerDiscoveryTelemetryHelper.isEnabled()) {
+            return forceBrokerRediscoveryInternal(brokerCandidate, telemetrySession = null)
+        }
+        return BrokerDiscoveryTelemetryHelper.withStartedSession { session ->
+            forceBrokerRediscoveryInternal(brokerCandidate, telemetrySession = session)
+        }
+    }
+
+    @kotlin.jvm.Throws(ClientException::class)
+    private fun forceBrokerRediscoveryInternal(
+        brokerCandidate: BrokerData,
+        telemetrySession: BrokerDiscoveryTelemetryHelper.DiscoveryTelemetrySession?
+    ): BrokerData {
         val methodTag = "$TAG:forceBrokerRediscovery"
+        telemetrySession?.recordMetadata(
+            dataSource = BrokerDiscoveryTelemetryHelper.DATA_SOURCE_FORCE_REDISCOVERY,
+            protocolVersion = BrokerDiscoveryTelemetryHelper.PROTOCOL_VERSION_UNRESOLVED,
+            candidateCount = 0L
+        )
         return runBlocking {
             classLevelLock.withLock {
                 try {
@@ -258,6 +319,12 @@ class BrokerDiscoveryClient(private val brokerCandidates: Set<BrokerData>,
                         )
                     }
 
+                    telemetrySession?.recordMetadata(
+                        dataSource = BrokerDiscoveryTelemetryHelper.DATA_SOURCE_FORCE_REDISCOVERY,
+                        protocolVersion = BrokerDiscoveryTelemetryHelper.PROTOCOL_VERSION_UNRESOLVED,
+                        candidateCount = 1L
+                    )
+
                     val operationBundle = BrokerOperationBundle(
                         BrokerOperationBundle.Operation.BROKER_DISCOVERY_FROM_SDK,
                         brokerCandidate.packageName,
@@ -272,7 +339,24 @@ class BrokerDiscoveryClient(private val brokerCandidates: Set<BrokerData>,
                             FORCE_TRIGGER_BROKER_DISCOVERY_RESULT_UNEXPECTED_ERROR,
                             "Result bundle should not be null."
                         )
+                    val protocolVersion = if (telemetrySession != null) {
+                        BrokerDiscoveryTelemetryHelper.sanitizeProtocolVersion(
+                            bundleResult?.getString(BROKER_DISCOVERY_PROTOCOL_VERSION_BUNDLE_KEY)
+                        )
+                    } else {
+                        BrokerDiscoveryTelemetryHelper.PROTOCOL_VERSION_UNRESOLVED
+                    }
+                    telemetrySession?.recordMetadata(
+                        dataSource = BrokerDiscoveryTelemetryHelper.DATA_SOURCE_FORCE_REDISCOVERY,
+                        protocolVersion = protocolVersion,
+                        candidateCount = 1L
+                    )
                     cache.setCachedActiveBroker(result)
+                    telemetrySession?.recordSuccess(
+                        dataSource = BrokerDiscoveryTelemetryHelper.DATA_SOURCE_FORCE_REDISCOVERY,
+                        protocolVersion = protocolVersion,
+                        candidateCount = 1L
+                    )
                     return@runBlocking result
                 } catch (c: ClientException) {
                     Logger.error(methodTag, "forceBrokerRediscovery Failed.", c)
@@ -289,12 +373,34 @@ class BrokerDiscoveryClient(private val brokerCandidates: Set<BrokerData>,
         }
     }
 
-    override fun getActiveBrokerWithInMemoryCache(telemetryCallback: IBrokerDiscoveryClientTelemetryCallback?): BrokerData?{
+    override fun getActiveBrokerWithInMemoryCache(telemetryCallback: IBrokerDiscoveryClientTelemetryCallback?): BrokerData? {
+        if (!BrokerDiscoveryTelemetryHelper.isEnabled()) {
+            return getActiveBrokerWithInMemoryCacheInternal(telemetryCallback, telemetrySession = null)
+        }
+        return BrokerDiscoveryTelemetryHelper.withStartedSession { session ->
+            getActiveBrokerWithInMemoryCacheInternal(telemetryCallback, telemetrySession = session)
+        }
+    }
+
+    private fun getActiveBrokerWithInMemoryCacheInternal(
+        telemetryCallback: IBrokerDiscoveryClientTelemetryCallback?,
+        telemetrySession: BrokerDiscoveryTelemetryHelper.DiscoveryTelemetrySession?
+    ): BrokerData? {
         cachedData?.let {
             if (it.brokerData == null) {
+                telemetrySession?.recordSuccess(
+                    dataSource = BrokerDiscoveryTelemetryHelper.DATA_SOURCE_IN_MEMORY_CACHE,
+                    protocolVersion = BrokerDiscoveryTelemetryHelper.PROTOCOL_VERSION_CACHED,
+                    candidateCount = 0L
+                )
                 return null
             }
-            if (validateInMemoryCacheValue(it.brokerData, telemetryCallback)){
+            if (validateInMemoryCacheValue(it.brokerData, telemetryCallback)) {
+                telemetrySession?.recordSuccess(
+                    dataSource = BrokerDiscoveryTelemetryHelper.DATA_SOURCE_IN_MEMORY_CACHE,
+                    protocolVersion = BrokerDiscoveryTelemetryHelper.PROTOCOL_VERSION_CACHED,
+                    candidateCount = 0L
+                )
                 return it.brokerData
             }
 
@@ -310,14 +416,28 @@ class BrokerDiscoveryClient(private val brokerCandidates: Set<BrokerData>,
                 // just in case the value is already populated while waiting for the lock.
                 cachedData?.let {
                     if (it.brokerData == null) {
+                        telemetrySession?.recordSuccess(
+                            dataSource = BrokerDiscoveryTelemetryHelper.DATA_SOURCE_IN_MEMORY_CACHE,
+                            protocolVersion = BrokerDiscoveryTelemetryHelper.PROTOCOL_VERSION_CACHED,
+                            candidateCount = 0L
+                        )
                         return@runBlocking null
                     }
-                    if (validateInMemoryCacheValue(it.brokerData, telemetryCallback)){
+                    if (validateInMemoryCacheValue(it.brokerData, telemetryCallback)) {
+                        telemetrySession?.recordSuccess(
+                            dataSource = BrokerDiscoveryTelemetryHelper.DATA_SOURCE_IN_MEMORY_CACHE,
+                            protocolVersion = BrokerDiscoveryTelemetryHelper.PROTOCOL_VERSION_CACHED,
+                            candidateCount = 0L
+                        )
                         return@runBlocking it.brokerData
                     }
                 }
 
-                val brokerData = getActiveBrokerAsync(shouldSkipCache = false, telemetryCallback)
+                val brokerData = getActiveBrokerAsync(
+                    shouldSkipCache = false,
+                    telemetryCallback = telemetryCallback,
+                    telemetrySession = telemetrySession
+                )
                 cachedData = CachedBrokerData(brokerData)
                 return@runBlocking brokerData
             }
@@ -338,9 +458,18 @@ class BrokerDiscoveryClient(private val brokerCandidates: Set<BrokerData>,
     }
 
     override fun getActiveBroker(shouldSkipCache: Boolean): BrokerData? {
-        return runBlocking {
-            classLevelLock.withLock {
-                return@runBlocking getActiveBrokerAsync(shouldSkipCache, null)
+        if (!BrokerDiscoveryTelemetryHelper.isEnabled()) {
+            return runBlocking {
+                classLevelLock.withLock {
+                    return@runBlocking getActiveBrokerAsync(shouldSkipCache, null)
+                }
+            }
+        }
+        return BrokerDiscoveryTelemetryHelper.withStartedSession { session ->
+            runBlocking {
+                classLevelLock.withLock {
+                    return@runBlocking getActiveBrokerAsync(shouldSkipCache, null, session)
+                }
             }
         }
     }
@@ -349,22 +478,51 @@ class BrokerDiscoveryClient(private val brokerCandidates: Set<BrokerData>,
         shouldSkipCache: Boolean,
         telemetryCallback: IBrokerDiscoveryClientTelemetryCallback
     ): BrokerData? {
-        return runBlocking {
-            val timeStartAcquiringLock = System.nanoTime()
-            classLevelLock.withLock {
-                telemetryCallback.onLockAcquired(System.nanoTime() - timeStartAcquiringLock)
-                return@runBlocking getActiveBrokerAsync(shouldSkipCache, telemetryCallback)
+        if (!BrokerDiscoveryTelemetryHelper.isEnabled()) {
+            return runBlocking {
+                val timeStartAcquiringLock = System.nanoTime()
+                classLevelLock.withLock {
+                    telemetryCallback.onLockAcquired(System.nanoTime() - timeStartAcquiringLock)
+                    return@runBlocking getActiveBrokerAsync(shouldSkipCache, telemetryCallback)
+                }
+            }
+        }
+        return BrokerDiscoveryTelemetryHelper.withStartedSession { session ->
+            runBlocking {
+                val timeStartAcquiringLock = System.nanoTime()
+                classLevelLock.withLock {
+                    telemetryCallback.onLockAcquired(System.nanoTime() - timeStartAcquiringLock)
+                    return@runBlocking getActiveBrokerAsync(
+                        shouldSkipCache,
+                        telemetryCallback,
+                        session
+                    )
+                }
             }
         }
     }
 
-    private suspend fun getActiveBrokerAsync(shouldSkipCache:Boolean,
-                                             telemetryCallback: IBrokerDiscoveryClientTelemetryCallback?): BrokerData?{
+    private suspend fun getActiveBrokerAsync(
+        shouldSkipCache: Boolean,
+        telemetryCallback: IBrokerDiscoveryClientTelemetryCallback?,
+        telemetrySession: BrokerDiscoveryTelemetryHelper.DiscoveryTelemetrySession? = null
+    ): BrokerData? {
         val methodTag = "$TAG:getActiveBrokerAsync"
         if (!shouldSkipCache) {
             if (cache.shouldUseAccountManager()) {
+                telemetrySession?.recordMetadata(
+                    dataSource = BrokerDiscoveryTelemetryHelper.DATA_SOURCE_ACCOUNT_MANAGER_BACKOFF,
+                    protocolVersion = BrokerDiscoveryTelemetryHelper.PROTOCOL_VERSION_ACCOUNT_MANAGER,
+                    candidateCount = 0L
+                )
                 telemetryCallback?.onUseAccountManager()
-                return getActiveBrokerFromAccountManager()
+                val accountManagerResult = getActiveBrokerFromAccountManager()
+                telemetrySession?.recordSuccess(
+                    dataSource = BrokerDiscoveryTelemetryHelper.DATA_SOURCE_ACCOUNT_MANAGER_BACKOFF,
+                    protocolVersion = BrokerDiscoveryTelemetryHelper.PROTOCOL_VERSION_ACCOUNT_MANAGER,
+                    candidateCount = 0L
+                )
+                return accountManagerResult
             }
             val timeStartReadingFromCache = System.nanoTime()
             cache.getCachedActiveBroker()?.let {
@@ -410,21 +568,54 @@ class BrokerDiscoveryClient(private val brokerCandidates: Set<BrokerData>,
                 }
 
                 Logger.info(methodTag, "Returning cached broker: $it")
+                telemetrySession?.recordSuccess(
+                    dataSource = BrokerDiscoveryTelemetryHelper.DATA_SOURCE_CACHE,
+                    protocolVersion = BrokerDiscoveryTelemetryHelper.PROTOCOL_VERSION_CACHED,
+                    candidateCount = 0L
+                )
                 return it
             }
         }
 
         val timeStartQueryFromBroker = System.nanoTime()
-        val brokerData = queryFromBroker(
-            brokerCandidates = brokerCandidates,
-            ipcStrategy = ipcStrategy,
-            isPackageInstalled = isPackageInstalled,
-            isValidBroker = isValidBroker
-        )
+        val brokerData: BrokerData?
+        val candidateCount: Long
+        val protocolVersion: String
+        if (telemetrySession != null) {
+            val queryOutcome = queryFromBrokerWithMetadata(
+                brokerCandidates = brokerCandidates,
+                ipcStrategy = ipcStrategy,
+                isPackageInstalled = isPackageInstalled,
+                isValidBroker = isValidBroker,
+                extractProtocolVersion = true
+            )
+            brokerData = queryOutcome.brokerData
+            candidateCount = queryOutcome.candidateCount.toLong()
+            protocolVersion = queryOutcome.protocolVersion
+        } else {
+            brokerData = queryFromBroker(
+                brokerCandidates = brokerCandidates,
+                ipcStrategy = ipcStrategy,
+                isPackageInstalled = isPackageInstalled,
+                isValidBroker = isValidBroker
+            )
+            candidateCount = 0L
+            protocolVersion = BrokerDiscoveryTelemetryHelper.PROTOCOL_VERSION_UNRESOLVED
+        }
         telemetryCallback?.onFinishQueryingResultFromBroker(System.nanoTime() - timeStartQueryFromBroker)
 
         if (brokerData != null) {
+            telemetrySession?.recordMetadata(
+                dataSource = BrokerDiscoveryTelemetryHelper.DATA_SOURCE_IPC_QUERY,
+                protocolVersion = protocolVersion,
+                candidateCount = candidateCount
+            )
             cache.setCachedActiveBroker(brokerData)
+            telemetrySession?.recordSuccess(
+                dataSource = BrokerDiscoveryTelemetryHelper.DATA_SOURCE_IPC_QUERY,
+                protocolVersion = protocolVersion,
+                candidateCount = candidateCount
+            )
             return brokerData
         }
 
@@ -440,11 +631,21 @@ class BrokerDiscoveryClient(private val brokerCandidates: Set<BrokerData>,
             )
         )
 
+        telemetrySession?.recordMetadata(
+            dataSource = BrokerDiscoveryTelemetryHelper.DATA_SOURCE_ACCOUNT_MANAGER_FALLBACK,
+            protocolVersion = BrokerDiscoveryTelemetryHelper.PROTOCOL_VERSION_ACCOUNT_MANAGER,
+            candidateCount = candidateCount
+        )
         telemetryCallback?.onUseAccountManager()
         val accountManagerResult = getActiveBrokerFromAccountManager()
         Logger.info(
             methodTag, "Tried getting active broker from account manager, " +
                     "get ${accountManagerResult?.packageName}."
+        )
+        telemetrySession?.recordSuccess(
+            dataSource = BrokerDiscoveryTelemetryHelper.DATA_SOURCE_ACCOUNT_MANAGER_FALLBACK,
+            protocolVersion = BrokerDiscoveryTelemetryHelper.PROTOCOL_VERSION_ACCOUNT_MANAGER,
+            candidateCount = candidateCount
         )
 
         return accountManagerResult
