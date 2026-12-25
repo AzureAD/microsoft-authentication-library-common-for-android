@@ -157,4 +157,46 @@ public class CommonFlightsManagerTest {
         Assert.assertTrue(CommonFlightsManager.INSTANCE.getFlightsProvider()
                 .isFlightEnabled(CommonFlight.OMIT_REFRESH_TOKEN_FROM_BROKER_ACCOUNTS_BUNDLE));
     }
+
+    @Test
+    public void testBrokerDiscoveryLatencyTelemetry_defaultsOffWithoutConsumerFlightsManager() {
+        CommonFlightsManager.INSTANCE.resetFlightsManager();
+        Assert.assertEquals("EnableBrokerDiscoveryLatencyTelemetry",
+                CommonFlight.ENABLE_BROKER_DISCOVERY_LATENCY_TELEMETRY.getKey());
+        Assert.assertEquals(Boolean.FALSE,
+                CommonFlight.ENABLE_BROKER_DISCOVERY_LATENCY_TELEMETRY.getDefaultValue());
+        Assert.assertFalse(CommonFlightsManager.INSTANCE.getFlightsProvider()
+                .isFlightEnabled(CommonFlight.ENABLE_BROKER_DISCOVERY_LATENCY_TELEMETRY));
+    }
+
+    @Test
+    public void testBrokerDiscoveryLatencyTelemetry_consumerCanEnableDisableRemoveAndReset() {
+        final MockFlightsProvider provider = new MockFlightsProvider();
+        final MockFlightsManager manager = new MockFlightsManager();
+        manager.setMockBrokerFlightsProvider(provider);
+        CommonFlightsManager.INSTANCE.initializeCommonFlightsManager(manager);
+
+        Assert.assertFalse(CommonFlightsManager.INSTANCE.getFlightsProvider()
+                .isFlightEnabled(CommonFlight.ENABLE_BROKER_DISCOVERY_LATENCY_TELEMETRY));
+
+        provider.addFlight(CommonFlight.ENABLE_BROKER_DISCOVERY_LATENCY_TELEMETRY.getKey(), "true");
+        Assert.assertTrue(CommonFlightsManager.INSTANCE.getFlightsProvider()
+                .isFlightEnabled(CommonFlight.ENABLE_BROKER_DISCOVERY_LATENCY_TELEMETRY));
+
+        provider.addFlight(CommonFlight.ENABLE_BROKER_DISCOVERY_LATENCY_TELEMETRY.getKey(), "false");
+        Assert.assertFalse(CommonFlightsManager.INSTANCE.getFlightsProvider()
+                .isFlightEnabled(CommonFlight.ENABLE_BROKER_DISCOVERY_LATENCY_TELEMETRY));
+
+        provider.removeFlight(CommonFlight.ENABLE_BROKER_DISCOVERY_LATENCY_TELEMETRY.getKey());
+        Assert.assertFalse(CommonFlightsManager.INSTANCE.getFlightsProvider()
+                .isFlightEnabled(CommonFlight.ENABLE_BROKER_DISCOVERY_LATENCY_TELEMETRY));
+
+        provider.addFlight(CommonFlight.ENABLE_BROKER_DISCOVERY_LATENCY_TELEMETRY.getKey(), "true");
+        Assert.assertTrue(CommonFlightsManager.INSTANCE.getFlightsProvider()
+                .isFlightEnabled(CommonFlight.ENABLE_BROKER_DISCOVERY_LATENCY_TELEMETRY));
+
+        CommonFlightsManager.INSTANCE.resetFlightsManager();
+        Assert.assertFalse(CommonFlightsManager.INSTANCE.getFlightsProvider()
+                .isFlightEnabled(CommonFlight.ENABLE_BROKER_DISCOVERY_LATENCY_TELEMETRY));
+    }
 }
