@@ -99,6 +99,7 @@ import com.microsoft.identity.common.java.ui.webview.authorization.IAuthorizatio
 import com.microsoft.identity.common.java.challengehandlers.PKeyAuthChallenge;
 import com.microsoft.identity.common.java.challengehandlers.PKeyAuthChallengeFactory;
 import com.microsoft.identity.common.internal.telemetry.OnboardingTelemetryRecorder;
+import com.microsoft.identity.common.internal.authapp.AuthAppLocalHeader;
 import com.microsoft.identity.common.internal.ui.webview.challengehandlers.PKeyAuthChallengeHandler;
 import com.microsoft.identity.common.java.WarningType;
 import com.microsoft.identity.common.java.exception.ClientException;
@@ -669,7 +670,7 @@ public class AzureActiveDirectoryWebViewClient extends OAuth2WebViewClient {
     }
 
     public void setRequestHeaders(final HashMap<String, String> requestHeaders) {
-        mRequestHeaders = requestHeaders;
+        mRequestHeaders = AuthAppLocalHeader.reusableHeaders(requestHeaders);
     }
 
     public void setRequestUrl(final String requestUrl) {

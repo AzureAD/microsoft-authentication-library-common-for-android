@@ -2970,6 +2970,18 @@ public class AzureActiveDirectoryWebViewClientTest {
     }
 
     @Test
+    public void testHeaderForwarding_localAvailabilityHeaderInRequestHeaders_forwardsOnlyReusableHeaders() {
+        final HashMap<String, String> headers = new HashMap<>(mRequestHeaders);
+        headers.put("X-MS-AuthApp-Local", "\"user%40contoso.com\"");
+        mWebViewClient.setRequestHeaders(headers);
+        final WebView webView = Mockito.mock(WebView.class);
+
+        assertTrue(mWebViewClient.shouldOverrideUrlLoading(webView, TEST_MSA_HEADER_FORWARDING_POSITIVE_URL));
+
+        Mockito.verify(webView).loadUrl(TEST_MSA_HEADER_FORWARDING_POSITIVE_URL, mRequestHeaders);
+    }
+
+    @Test
     public void testUrlOverrideHandlesNonceRedirectUrl() {
         assertTrue(mWebViewClient.shouldOverrideUrlLoading(mMockWebView, TEST_NONCE_REDIRECT_URL));
     }

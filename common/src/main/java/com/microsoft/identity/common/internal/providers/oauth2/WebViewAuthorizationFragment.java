@@ -72,6 +72,7 @@ import com.microsoft.identity.common.internal.fido.LegacyFido2ApiObject;
 import com.microsoft.identity.common.internal.fido.LegacyFidoActivityResultContract;
 import com.microsoft.identity.common.internal.telemetry.OnboardingRecorderRegistry;
 import com.microsoft.identity.common.internal.telemetry.OnboardingTelemetryRecorder;
+import com.microsoft.identity.common.internal.authapp.AuthAppLocalHeader;
 import com.microsoft.identity.common.internal.ui.webview.AzureActiveDirectoryWebViewClient;
 import com.microsoft.identity.common.internal.ui.webview.ComplianceRemediationHandler;
 import com.microsoft.identity.common.internal.ui.webview.ComplianceRemediationTelemetry;
@@ -144,6 +145,8 @@ public class WebViewAuthorizationFragment extends AuthorizationFragment {
     private String mRedirectUri;
 
     private HashMap<String, String> mRequestHeaders;
+
+    private AuthAppLocalHeader mAuthAppLocalHeader;
 
     // For MSAL CPP test cases only
     private String mPostPageLoadedJavascript;
@@ -337,7 +340,8 @@ public class WebViewAuthorizationFragment extends AuthorizationFragment {
             isBrokerRequest = ProcessUtil.isRunningOnAuthService(context);
         }
         mRedirectUri = state.getString(REDIRECT_URI);
-        mRequestHeaders = getRequestHeaders(state);
+        mRequestHeaders = AuthAppLocalHeader.reusableHeaders(getRequestHeaders(state));
+        mAuthAppLocalHeader = AuthAppLocalHeader.from(state);
         mPostPageLoadedJavascript = state.getString(POST_PAGE_LOADED_URL);
         webViewZoomEnabled = state.getBoolean(WEB_VIEW_ZOOM_ENABLED, true);
         webViewZoomControlsEnabled = state.getBoolean(WEB_VIEW_ZOOM_CONTROLS_ENABLED, true);
@@ -984,7 +988,18 @@ public class WebViewAuthorizationFragment extends AuthorizationFragment {
 
                 mAADWebViewClient.setRequestHeaders(requestHeaders);
                 mAADWebViewClient.setRequestUrl(authorizationRequestUrl);
-                mWebView.loadUrl(authorizationRequestUrl, requestHeaders);
+                final AuthAppLocalHeader localHeader = mAuthAppLocalHeader;
+                mAuthAppLocalHeader = null;
+                if (localHeader == null) {
+                    mWebView.loadUrl(authorizationRequestUrl, requestHeaders);
+                } else {
+                    AuthAppLocalHeader.loadInitial(
+                            mWebView,
+                            authorizationRequestUrl,
+                            requestHeaders,
+                            localHeader
+                    );
+                }
 
                 // The first page load could take time, and we do not want to just show a blank page.
                 // Therefore, we'll show a spinner here, and hides it when mAuthorizationRequestUrl is successfully loaded.
