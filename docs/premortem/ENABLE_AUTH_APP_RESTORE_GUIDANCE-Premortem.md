@@ -48,9 +48,19 @@ signal to watch. The Broker attribute names below come from Broker's `AuthAppRes
 - **Watch during ramp:** the share of eligible requests that end in `timeout`, `error`,
   `provider_unavailable` or `fields_unsupported` (any of these means guidance was silently skipped),
   and interactive sign-in latency and cancellation for the flight cohort against control.
-- **Dashboard status:** This change adds no restore-specific dashboard, and the consumer dashboard's
-  queries do not read these attributes. Do not ramp the flight until the attributes are queryable
-  and a query or dashboard page for them is linked here.
+- **Existing dashboards to watch now:** the
+  [consumer flight dashboard runbook](ENABLE_AUTH_APP_AVAILABILITY_CONSUMER-Dashboard.md) covers
+  sign-in outcomes, cancellation and p95 latency (Query 3) for the flight cohort against control, and
+  Authenticator IPC outcome and latency (Queries 1 and 2). This lookup shares the Work 1 worker
+  permits, so a hung Authenticator shows up in both. None of these queries read the `auth_app_restore_*`
+  attributes.
+- **Restore-specific page (required before ramp):** a page for the attributes above will be added to
+  the shared
+  [New Android Broker Dashboard](https://dataexplorer.azure.com/dashboards/3f6536b7-62e6-407d-8071-31575adb78bb),
+  next to the pages for other Broker flights. Broker emits the signals, so its premortem
+  (`docs/premortem/auth-app-restore-guidance-brokered-flight-premortem.md` in the Broker repo) owns
+  the page link. Do not ramp the flight until the attributes are queryable in production and that
+  page is linked from both documents.
 
 ## Rollout and rollback
 
