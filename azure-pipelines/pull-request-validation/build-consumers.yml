@@ -202,14 +202,20 @@ stages:
         workingDirectory: $(Agent.BuildDirectory)/s/common
     - task: Gradle@3
       displayName: Assemble broker
+      env:
+        ORG_GRADLE_PROJECT_brokerTelemetryAriaToken: $(brokerTelemetryAriaToken)
+        ORG_GRADLE_PROJECT_otelAriaToken: $(otelAriaToken)
       inputs:
-        tasks: AADAuthenticator:clean AADAuthenticator:assembleLocal --build-cache --info
+        tasks: AADAuthenticator:clean AADAuthenticator:assembleLocal --no-build-cache --no-configuration-cache --info
         publishJUnitResults: false
         jdkArchitecture: x64
         jdkVersionOption: "1.17"
     - task: Gradle@3
       displayName: Run broker Unit tests
+      env:
+        ORG_GRADLE_PROJECT_brokerTelemetryAriaToken: $(brokerTelemetryAriaToken)
+        ORG_GRADLE_PROJECT_otelAriaToken: $(otelAriaToken)
       inputs:
-        tasks: AADAuthenticator:localDebugAADAuthenticatorUnitTestCoverageReport --build-cache --info -Plabtest -PlabSecret=$(LabVaultAppCert) -ProbolectricSdkVersion=${{variables.robolectricSdkVersion}} -PpowerLiftApiKey=$(powerliftApiKey) -PcodeCoverageEnabled=true ${{variables.shouldSkipLongRunningTest}}
+        tasks: AADAuthenticator:localDebugAADAuthenticatorUnitTestCoverageReport --no-build-cache --no-configuration-cache --info -Plabtest -PlabSecret=$(LabVaultAppCert) -ProbolectricSdkVersion=${{variables.robolectricSdkVersion}} -PpowerLiftApiKey=$(powerliftApiKey) -PcodeCoverageEnabled=true ${{variables.shouldSkipLongRunningTest}}
         jdkArchitecture: x64
         jdkVersionOption: "1.17"

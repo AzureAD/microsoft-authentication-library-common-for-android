@@ -19,7 +19,13 @@ steps:
   displayName: 'Set VSTS Fields in Environment'
 - task: Gradle@3
   displayName: 'Run Spotbugs'
+  ${{ if eq(parameters.project, 'AADAuthenticator') }}:
+    env:
+      ORG_GRADLE_PROJECT_brokerTelemetryAriaToken: $(brokerTelemetryAriaToken)
+      ORG_GRADLE_PROJECT_otelAriaToken: $(otelAriaToken)
   inputs:
+    ${{ if eq(parameters.project, 'AADAuthenticator') }}:
+      options: --no-build-cache --no-configuration-cache
     javaHomeSelection: JDKVersion
     jdkVersionOption: ${{parameters.javaVersion}}
     jdkArchitecture: x64
