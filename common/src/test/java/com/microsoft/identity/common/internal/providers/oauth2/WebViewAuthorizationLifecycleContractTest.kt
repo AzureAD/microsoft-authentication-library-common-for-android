@@ -4,6 +4,7 @@ package com.microsoft.identity.common.internal.providers.oauth2
 
 import android.app.Activity
 import android.content.Intent
+import android.net.Uri
 import android.app.admin.DevicePolicyManager
 import android.content.Context
 import android.content.pm.ActivityInfo
@@ -18,22 +19,30 @@ import android.view.ViewGroup
 import android.webkit.WebChromeClient
 import android.webkit.WebSettings
 import android.webkit.WebView
+import android.webkit.WebViewClient
 import android.widget.ProgressBar
 import androidx.fragment.app.FragmentActivity
 import androidx.activity.result.ActivityResultLauncher
 import com.microsoft.identity.common.R
 import com.microsoft.identity.common.adal.internal.AuthenticationConstants.AuthorizationIntentKey.*
 import com.microsoft.identity.common.adal.internal.AuthenticationConstants.Broker.COMPANY_PORTAL_APP_PACKAGE_NAME
+import com.microsoft.identity.common.internal.authapp.AuthAppLocalHeader
 import com.microsoft.identity.common.internal.broker.BrokerValidator
 import com.microsoft.identity.common.internal.broker.PackageHelper
 import com.microsoft.identity.common.internal.ui.webview.AzureActiveDirectoryWebViewClient
 import com.microsoft.identity.common.internal.ui.webview.ComplianceRemediationHandler
 import com.microsoft.identity.common.internal.ui.webview.ComplianceRemediationTelemetry
 import com.microsoft.identity.common.internal.ui.webview.OnPageLoadedCallback
+import com.microsoft.identity.common.internal.fido.FidoManagerFactory
+import com.microsoft.identity.common.internal.fido.IFidoManagerProvider
 import com.microsoft.identity.common.internal.ui.webview.ProcessUtil
 import com.microsoft.identity.common.internal.ui.webview.switchbrowser.SwitchBrowserProtocolCoordinator
+import com.microsoft.identity.common.internal.ui.webview.switchbrowser.SwitchBrowserStatusCallback
+import com.microsoft.identity.common.java.constants.FidoConstants
+import com.microsoft.identity.common.java.exception.ClientException
 import com.microsoft.identity.common.java.flighting.CommonFlight
 import com.microsoft.identity.common.java.flighting.CommonFlightsManager
+import com.microsoft.identity.common.java.flighting.IFlightConfig
 import com.microsoft.identity.common.java.flighting.IFlightsManager
 import com.microsoft.identity.common.java.flighting.IFlightsProvider
 import com.microsoft.identity.common.java.logging.DiagnosticContext
@@ -75,6 +84,9 @@ class WebViewAuthorizationLifecycleContractTest {
 
     @Before
     fun setUp() {
+        whenever(flights.getIntValue(any())).thenAnswer {
+            it.getArgument<IFlightConfig>(0).defaultValue as Int
+        }
         val manager = mock<IFlightsManager>()
         whenever(manager.getFlightsProvider(any())).thenReturn(flights)
         CommonFlightsManager.initializeCommonFlightsManager(manager)
@@ -101,7 +113,7 @@ class WebViewAuthorizationLifecycleContractTest {
     @After
     fun tearDown() {
         WebViewAuthorizationFragment.clearSwitchBrowserBundle()
-        clients.close()
+        clients.closeOnDemand()
         CommonFlightsManager.resetFlightsManager()
         DiagnosticContext.INSTANCE.clear()
         host.pause().stop().destroy()
@@ -218,6 +230,7 @@ class WebViewAuthorizationLifecycleContractTest {
     @Test
     fun remediationReturnDirectlyReplaysOriginalUrlAndHeadersAfterFlightDisabled() {
         whenever(flights.isFlightEnabled(CommonFlight.ENABLE_COMPLIANCE_REMEDIATION_RETURN)).thenReturn(true)
+        whenever(flights.isFlightEnabled(CommonFlight.ENABLE_AUTH_APP_AVAILABILITY_CONSUMER)).thenReturn(true)
         val brokerActivity = mock<FragmentActivity>()
         val packages = mock<PackageManager>()
         val policies = mock<DevicePolicyManager>()
@@ -245,13 +258,23 @@ class WebViewAuthorizationLifecycleContractTest {
             Mockito.mockConstruction(BrokerValidator::class.java) { validator, _ ->
                 whenever(validator.isSignedByKnownKeys(eq(COMPANY_PORTAL_APP_PACKAGE_NAME), any())).thenReturn(true)
             }.use {
+                fragment.extractState(stateWithLocalHeader())
+                DiagnosticContext.INSTANCE.requestContext[DiagnosticContext.CORRELATION_ID] = "unrelated-correlation"
                 fragment.onCreateView(inflater, null, null)
                 val client = clients.constructed().single()
                 val handoff = argumentCaptor<ComplianceRemediationHandler>()
                 verify(client).setComplianceRemediationHandler(handoff.capture())
                 val originalHeaders = argumentCaptor<HashMap<String, String>>()
                 verify(webView).loadUrl(eq(requestUrl), originalHeaders.capture())
+                assertEquals("\"user%40contoso.com\"", originalHeaders.firstValue["x-ms-authapp-local"])
+                val reusableHeaders = argumentCaptor<HashMap<String, String>>()
+                verify(client).setRequestHeaders(reusableHeaders.capture())
+                assertFalse(reusableHeaders.firstValue.containsKey("x-ms-authapp-local"))
                 assertTrue(handoff.firstValue.tryLaunch())
+                verify(launcher).launch(argThat {
+                    getStringExtra("correlation_id") ==
+                        state().getString(DiagnosticContext.CORRELATION_ID)
+                })
                 client.setRequestUrl("https://synthetic.example/remediation")
                 client.setRequestHeaders(hashMapOf("different-header" to "different-value"))
                 Mockito.clearInvocations(webView, client, progress)
@@ -260,10 +283,13 @@ class WebViewAuthorizationLifecycleContractTest {
                 handoff.firstValue.onRemediationActivityResult()
                 handoff.firstValue.onRemediationActivityResult()
 
-                verify(webView).loadUrl(eq(requestUrl), same(originalHeaders.firstValue))
+                val replayHeaders = argumentCaptor<HashMap<String, String>>()
+                verify(webView).loadUrl(eq(requestUrl), replayHeaders.capture())
+                assertFalse(replayHeaders.firstValue.containsKey("x-ms-authapp-local"))
+                assertEquals(headers, replayHeaders.firstValue)
                 verify(webView, never()).post(any())
                 verify(client).setRequestUrl(requestUrl)
-                verify(client).setRequestHeaders(same(originalHeaders.firstValue))
+                verify(client).setRequestHeaders(same(replayHeaders.firstValue))
                 verify(progress).visibility = View.VISIBLE
                 assertNull(fragment.result)
             }
@@ -386,6 +412,36 @@ class WebViewAuthorizationLifecycleContractTest {
     }
 
     @Test
+    fun localAvailabilityHandleIsUsedOnlyByInitialViewAndNotSavedForRecreation() {
+        whenever(flights.isFlightEnabled(CommonFlight.ENABLE_AUTH_APP_AVAILABILITY_CONSUMER)).thenReturn(true)
+        fragment.extractState(stateWithLocalHeader())
+
+        fragment.onCreateView(inflater, null, null)
+
+        val initialHeaders = argumentCaptor<HashMap<String, String>>()
+        verify(webView).loadUrl(eq(requestUrl), initialHeaders.capture())
+        assertEquals("\"user%40contoso.com\"", initialHeaders.firstValue["x-ms-authapp-local"])
+
+        val saved = Bundle()
+        fragment.onSaveInstanceState(saved)
+        assertNull(AuthAppLocalHeader.from(saved))
+        @Suppress("UNCHECKED_CAST")
+        val savedHeaders = saved.getSerializable(REQUEST_HEADERS) as HashMap<String, String>
+        assertEquals(headers, savedHeaders)
+        assertFalse(savedHeaders.containsKey("x-ms-authapp-local"))
+
+        fragment.onDestroyView()
+        Mockito.clearInvocations(webView)
+        fragment.extractState(saved)
+        fragment.onCreateView(inflater, null, null)
+
+        verify(webView).loadUrl(requestUrl, headers)
+        verify(webView, never()).loadUrl(eq(requestUrl), argThat {
+            containsKey("x-ms-authapp-local")
+        })
+    }
+
+    @Test
     fun stateRoundTripPreservesAuthorizationAndBrowserSettings() {
         val authIntent = Intent("synthetic.authorization")
         val input = state().apply {
@@ -447,6 +503,70 @@ class WebViewAuthorizationLifecycleContractTest {
     }
 
     @Test
+    fun restoredRequestStillBlocksAfterSwitchBrowserCompletionLoadsAnAllowedUrl() {
+        clients.close()
+        whenever(flights.isFlightEnabled(CommonFlight.ENABLE_PASSKEY_ENDPOINT_POLICY_OBSERVATION))
+            .thenReturn(true)
+        whenever(flights.isFlightEnabled(CommonFlight.ENFORCE_PASSKEY_ENDPOINT_POLICY))
+            .thenReturn(true)
+        val saved = Bundle()
+        fragment.onSaveInstanceState(saved)
+        val restored = spy(ResultCapturingFragment())
+        doReturn(activity).whenever(restored).activity
+        doReturn(activity).whenever(restored).context
+        doReturn(true).whenever(restored).isAdded
+        doNothing().whenever(restored).initializeAuthUxJavaScriptApi(any(), any(), anyOrNull())
+        restored.extractState(saved)
+
+        val provider = mock<IFidoManagerProvider>()
+        whenever(provider.getFidoManager(any())).thenThrow(
+            AssertionError("Rejected original must not reach passkey provider selection")
+        )
+        val originalBrokerCheck = FidoManagerFactory.isBrokerHosted
+        FidoManagerFactory.isBrokerHosted = { true }
+        assertTrue(FidoManagerFactory.setProvider(activity, provider))
+        try {
+            lateinit var completion: SwitchBrowserStatusCallback
+            Mockito.mockConstruction(SwitchBrowserProtocolCoordinator::class.java) { _, context ->
+                completion = context.arguments().filterIsInstance<SwitchBrowserStatusCallback>().single()
+            }.use {
+                restored.onCreateView(inflater, null, null)
+                val resumed = Uri.parse("https://login.microsoftonline.com/switchbrowser/resume")
+                val resumeHeaders = hashMapOf("Authorization" to "Bearer synthetic-code")
+
+                completion.onSwitchBrowserCompleted(resumed, resumeHeaders)
+
+                verify(webView).loadUrl(requestUrl, headers)
+                verify(webView).loadUrl(resumed.toString(), resumeHeaders)
+                val client = argumentCaptor<WebViewClient>()
+                verify(webView).setWebViewClient(client.capture())
+                val submit = "https://login.microsoftonline.com/common/credential"
+                val query = Uri.Builder()
+                    .appendQueryParameter("challenge", "synthetic-challenge")
+                    .appendQueryParameter("version", "1.0")
+                    .appendQueryParameter("submitUrl", submit)
+                    .appendQueryParameter("context", "synthetic-context")
+                    .appendQueryParameter("relyingPartyIdentifier", "login.microsoft.com")
+                    .build().encodedQuery
+                assertTrue(client.firstValue.shouldOverrideUrlLoading(
+                    webView, "${FidoConstants.PASSKEY_PROTOCOL_REDIRECT}?$query"
+                ))
+
+                val exception = requireNotNull(restored.result?.exception)
+                assertEquals(ClientException.PASSKEY_PROTOCOL_REQUEST_PARSING_ERROR, exception.errorCode)
+                assertTrue(exception.message.orEmpty().contains("incoming=HOST_NOT_ALLOWED"))
+                assertTrue(restored.finished)
+                verify(provider, never()).getFidoManager(any())
+                verify(webView, never()).loadUrl(eq(submit), any())
+                verify(webView).stopLoading()
+            }
+        } finally {
+            FidoManagerFactory.setProvider(activity, null)
+            FidoManagerFactory.isBrokerHosted = originalBrokerCheck
+        }
+    }
+
+    @Test
     fun destroyingViewsClosesTheAuthUxBridgeSession() {
         fragment.onCreateView(inflater, null, null)
 
@@ -483,6 +603,13 @@ class WebViewAuthorizationLifecycleContractTest {
         putString(REQUEST_URL, requestUrl)
         putString(REDIRECT_URI, "msauth://synthetic.app/redirect")
         putSerializable(REQUEST_HEADERS, HashMap(headers))
+    }
+
+    private fun stateWithLocalHeader(): Bundle {
+        val handle = AuthAppLocalHeader(requestUrl, "\"user%40contoso.com\"", null)
+        val carrier = Intent()
+        assertTrue(AuthAppLocalHeader.attach(carrier, handle))
+        return state().apply { putAll(carrier.extras!!) }
     }
 
     /** Captures the fragment-to-host boundary while preserving cancellation and result state. */

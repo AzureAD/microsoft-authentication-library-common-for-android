@@ -35,7 +35,9 @@ import androidx.fragment.app.Fragment;
 import com.microsoft.identity.common.internal.providers.oauth2.AndroidAuthorizationStrategy;
 import com.microsoft.identity.common.internal.providers.oauth2.AuthorizationActivityFactory;
 import com.microsoft.identity.common.internal.providers.oauth2.AuthorizationActivityParameters;
+import com.microsoft.identity.common.internal.authapp.AuthAppLocalHeader;
 import com.microsoft.identity.common.java.WarningType;
+import com.microsoft.identity.common.java.authapp.IAuthAppLocalAvailability;
 import com.microsoft.identity.common.java.exception.ClientException;
 import com.microsoft.identity.common.java.providers.RawAuthorizationResult;
 import com.microsoft.identity.common.java.providers.microsoft.MicrosoftAuthorizationRequest;
@@ -86,25 +88,39 @@ public class EmbeddedWebViewAuthorizationStrategy<GenericOAuth2Strategy extends 
         mOAuth2Strategy = oAuth2Strategy;
         mAuthorizationRequest = authorizationRequest;
         Logger.info(methodTag,"Perform the authorization request with embedded webView.");
-        final URI requestUrl = authorizationRequest.getAuthorizationRequestAsHttpRequest();
+        final IAuthAppLocalAvailability localAvailability =
+                authorizationRequest instanceof MicrosoftStsAuthorizationRequest
+                        ? ((MicrosoftStsAuthorizationRequest) authorizationRequest).takeAuthAppLocalAvailability()
+                        : null;
 
         String sourceLibraryName = null;
         String sourceLibraryVersion = null;
         String utid = null;
 
-        // TODO: Pretty sure this type check wouldn't be necessary, since all authorization requests that go through this path will
-        //  extend MicrosoftAuthorizationRequest. Perhaps we can change the Generic type to extend MicrosoftAuthorizationRequest rather than just AuthorizationRequest.
-        if (mAuthorizationRequest instanceof MicrosoftAuthorizationRequest) {
-            sourceLibraryName = ((MicrosoftAuthorizationRequest) mAuthorizationRequest).getLibraryName();
-            sourceLibraryVersion = ((MicrosoftAuthorizationRequest) mAuthorizationRequest).getLibraryVersion();
-        }
-        if (mAuthorizationRequest instanceof MicrosoftStsAuthorizationRequest) {
-            utid = ((MicrosoftStsAuthorizationRequest) mAuthorizationRequest).getUtid();
-        }
+        try {
+            final URI requestUrl = authorizationRequest.getAuthorizationRequestAsHttpRequest();
+            // TODO: Pretty sure this type check wouldn't be necessary, since all authorization requests that go through this path will
+            //  extend MicrosoftAuthorizationRequest. Perhaps we can change the Generic type to extend MicrosoftAuthorizationRequest rather than just AuthorizationRequest.
+            if (mAuthorizationRequest instanceof MicrosoftAuthorizationRequest) {
+                sourceLibraryName = ((MicrosoftAuthorizationRequest) mAuthorizationRequest).getLibraryName();
+                sourceLibraryVersion = ((MicrosoftAuthorizationRequest) mAuthorizationRequest).getLibraryVersion();
+            }
+            if (mAuthorizationRequest instanceof MicrosoftStsAuthorizationRequest) {
+                utid = ((MicrosoftStsAuthorizationRequest) mAuthorizationRequest).getUtid();
+            }
 
-        final Intent authIntent = buildAuthorizationActivityStartIntent(requestUrl, sourceLibraryName, sourceLibraryVersion, utid);
+            final Intent authIntent = buildAuthorizationActivityStartIntent(requestUrl, sourceLibraryName, sourceLibraryVersion, utid);
+            if (localAvailability != null && !AuthAppLocalHeader.attach(authIntent, localAvailability)) {
+                localAvailability.reportAttachFailed();
+            }
 
-        launchIntent(authIntent);
+            launchIntent(authIntent);
+        } catch (final ClientException | RuntimeException e) {
+            if (localAvailability != null) {
+                localAvailability.reportAttachFailed();
+            }
+            throw e;
+        }
         return mAuthorizationResultFuture;
     }
 
@@ -129,7 +145,7 @@ public class EmbeddedWebViewAuthorizationStrategy<GenericOAuth2Strategy extends 
                 null,
                 requestUrl.toString(),
                 redirectUri,
-                mAuthorizationRequest.getRequestHeaders(),
+                AuthAppLocalHeader.reusableHeaders(mAuthorizationRequest.getRequestHeaders()),
                 AuthorizationAgent.WEBVIEW,
                 mAuthorizationRequest.isWebViewZoomEnabled(),
                 mAuthorizationRequest.isWebViewZoomControlsEnabled(),

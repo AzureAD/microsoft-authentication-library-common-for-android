@@ -572,6 +572,26 @@ public enum CommonFlight implements IFlightConfig {
     ENFORCE_PKEYAUTH_SUBMIT_URL_ORIGIN_VALIDATION("EnforcePKeyAuthSubmitUrlOriginValidation", false),
 
     /**
+     * Observes native PassKey endpoint policy before provider selection. Default on.
+     * When off, skip policy evaluation, telemetry and enforcement entirely.
+     */
+    @FlightMeta(
+            owner = "prsaminathan",
+            type = FlagType.KILL_SWITCH,
+            premortem = "docs/premortem/PASSKEY_ENDPOINT_POLICY-Premortem.md")
+    ENABLE_PASSKEY_ENDPOINT_POLICY_OBSERVATION("EnablePasskeyEndpointPolicyObservation", true),
+
+    /**
+     * Rejects unsupported native PassKey endpoints before provider selection. Default off.
+     * Only effective while ENABLE_PASSKEY_ENDPOINT_POLICY_OBSERVATION is enabled.
+     */
+    @FlightMeta(
+            owner = "prsaminathan",
+            type = FlagType.RELEASE,
+            premortem = "docs/premortem/PASSKEY_ENDPOINT_POLICY-Premortem.md")
+    ENFORCE_PASSKEY_ENDPOINT_POLICY("EnforcePasskeyEndpointPolicy", false),
+
+    /**
      * Kill switch for omitting refresh token records when serializing account lists into a broker
      * accounts result bundle in {@code MsalBrokerResultAdapter#bundleFromAccounts}. Enabled by
      * default; disable via ECS to restore legacy serialization if needed.
@@ -580,7 +600,30 @@ public enum CommonFlight implements IFlightConfig {
             owner = "pedroro",
             type = FlagType.KILL_SWITCH,
             premortem = "docs/premortem/OMIT_REFRESH_TOKEN_FROM_BROKER_ACCOUNTS_BUNDLE-Premortem.md")
-    OMIT_REFRESH_TOKEN_FROM_BROKER_ACCOUNTS_BUNDLE("OmitRefreshTokenFromBrokerAccountsBundle", true);
+    OMIT_REFRESH_TOKEN_FROM_BROKER_ACCOUNTS_BUNDLE("OmitRefreshTokenFromBrokerAccountsBundle", true),
+
+    /**
+     * Independent default-off master switch for the local Authenticator availability consumer.
+     * The selected flow's own decision is also required. Replaces the provisional
+     * EnableAuthAppLocalAvailability key; migrate ECS overrides to this exact key.
+     */
+    @FlightMeta(
+            owner = "abhpathak",
+            type = FlagType.KILL_SWITCH,
+            premortem = "docs/premortem/ENABLE_AUTH_APP_AVAILABILITY_CONSUMER-Premortem.md")
+    ENABLE_AUTH_APP_AVAILABILITY_CONSUMER("EnableAuthAppAvailabilityConsumer", false),
+
+    /**
+     * TEMPORARY default-off switch for the Authenticator restore-state lookup behind the
+     * old-phone guidance shown before an embedded WebView. When off, no Authenticator IPC is
+     * performed. Independent of {@link #ENABLE_AUTH_APP_AVAILABILITY_CONSUMER} and of Broker's
+     * EnableAuthAppRestoreGuidanceBrokered. Retired when AuthUX PBI 3825572 ships.
+     */
+    @FlightMeta(
+            owner = "abhpathak",
+            type = FlagType.RELEASE,
+            premortem = "docs/premortem/ENABLE_AUTH_APP_RESTORE_GUIDANCE-Premortem.md")
+    ENABLE_AUTH_APP_RESTORE_GUIDANCE("EnableAuthAppRestoreGuidance", false);
 
     private String key;
     private Object defaultValue;

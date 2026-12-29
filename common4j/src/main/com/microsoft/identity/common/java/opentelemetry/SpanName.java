@@ -165,6 +165,9 @@ public enum SpanName {
      */
     ProcessPKeyAuthChallenge,
 
+    /** Native PassKey endpoint-policy evaluation, not provider or authentication outcome. */
+    ProcessPasskeyEndpointPolicy,
+
     /**
      * Span name for original-caller assessment during legacy broker account enumeration.
      */

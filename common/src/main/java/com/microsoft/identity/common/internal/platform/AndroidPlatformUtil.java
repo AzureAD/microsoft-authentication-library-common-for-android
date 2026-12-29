@@ -34,6 +34,7 @@ import android.content.Context;
 import android.content.pm.ActivityInfo;
 import android.content.pm.PackageInfo;
 import android.content.pm.PackageManager;
+import android.net.Uri;
 import android.os.Build;
 import android.os.Handler;
 import android.os.Looper;
@@ -56,6 +57,8 @@ import com.microsoft.identity.common.java.exception.ErrorStrings;
 import com.microsoft.identity.common.java.flighting.CommonFlight;
 import com.microsoft.identity.common.java.flighting.CommonFlightsManager;
 import com.microsoft.identity.common.java.logging.Logger;
+import com.microsoft.identity.common.java.opentelemetry.AttributeName;
+import com.microsoft.identity.common.java.opentelemetry.SpanExtension;
 import com.microsoft.identity.common.java.util.IPlatformUtil;
 import com.microsoft.identity.common.java.util.StringUtil;
 
@@ -69,6 +72,7 @@ import java.util.Map;
 
 import javax.net.ssl.KeyManagerFactory;
 
+import io.opentelemetry.api.trace.Span;
 import edu.umd.cs.findbugs.annotations.Nullable;
 import lombok.AllArgsConstructor;
 import lombok.NonNull;
@@ -128,9 +132,20 @@ public class AndroidPlatformUtil implements IPlatformUtil {
 
     @Override
     public boolean isValidCallingApp(@NonNull String redirectUri, @NonNull String packageName) {
+        return isValidCallingApp(redirectUri, packageName, false);
+    }
+
+    private boolean isValidCallingApp(@NonNull final String redirectUri,
+                                      @NonNull final String packageName,
+                                      final boolean recordRedirectUriValidation) {
         final String methodTag = TAG + ":isValidCallingApp";
 
         if (BuildConfig.bypassRedirectUriCheck || isValidHubRedirectURIForNAATests(redirectUri)) {
+            if (recordRedirectUriValidation) {
+                final Span span = SpanExtension.current();
+                span.setAttribute(AttributeName.redirect_validation_result.name(), "bypassed");
+                span.setAttribute(AttributeName.redirect_uri_redacted.name(), true);
+            }
             Logger.warn(methodTag, "Bypassing RedirectUri Check. This should not be enabled in PROD. "+ redirectUri);
             return true;
         }
@@ -147,6 +162,10 @@ public class AndroidPlatformUtil implements IPlatformUtil {
                 // the one generated with package name and signature or broker redirect uri.
                 isValidBrokerRedirect |= StringUtil.equalsIgnoreCase(redirectUri, AuthenticationConstants.Broker.BROKER_REDIRECT_URI);
             }
+        }
+
+        if (recordRedirectUriValidation) {
+            recordRedirectUriValidation(redirectUri, expectedBrokerRedirectUri, isValidBrokerRedirect);
         }
 
         if (!isValidBrokerRedirect) {
@@ -174,6 +193,64 @@ public class AndroidPlatformUtil implements IPlatformUtil {
         // through to the redirect-URI validation and return its boolean result.
         validateCallerOwnedByUid(callingUid, packageName);
         return isValidCallingApp(redirectUri, packageName);
+    }
+
+    @Override
+    public boolean isValidCallingApp(@NonNull final String redirectUri,
+                                     @NonNull final String packageName,
+                                     final int callingUid,
+                                     final boolean recordRedirectUriValidation) throws ClientException {
+        if (!recordRedirectUriValidation) {
+            return isValidCallingApp(redirectUri, packageName, callingUid);
+        }
+        validateCallerOwnedByUid(callingUid, packageName);
+        return isValidCallingApp(redirectUri, packageName, true);
+    }
+
+    private static void recordRedirectUriValidation(@NonNull final String redirectUri,
+                                                    @NonNull final String expectedRedirectUri,
+                                                    final boolean valid) {
+        final Span span = SpanExtension.current();
+        final Uri supplied = Uri.parse(redirectUri);
+        final String authority = supplied.getEncodedAuthority();
+        final String path = supplied.getPath();
+        final boolean safeToEmit = isSafeToEmitRedirectUri(redirectUri, expectedRedirectUri);
+        if (safeToEmit) {
+            span.setAttribute(AttributeName.redirect_uri.name(), redirectUri);
+        }
+        span.setAttribute(AttributeName.redirect_uri_redacted.name(), !safeToEmit);
+        if (!StringUtil.isNullOrEmpty(expectedRedirectUri)) {
+            span.setAttribute(AttributeName.expected_redirect_uri.name(), expectedRedirectUri);
+        }
+
+        final String result;
+        final Uri expected = Uri.parse(expectedRedirectUri);
+        if (StringUtil.isNullOrEmpty(expectedRedirectUri)) {
+            result = "expected_redirect_unavailable";
+        } else if (StringUtil.isNullOrEmpty(redirectUri)) {
+            result = "missing_redirect";
+        } else if (valid) {
+            result = StringUtil.equalsIgnoreCase(redirectUri, expectedRedirectUri)
+                    ? "match" : "broker_redirect_match";
+        } else if (!StringUtil.equalsIgnoreCase(supplied.getScheme(), expected.getScheme())) {
+            result = "scheme_mismatch";
+        } else if (!StringUtil.equalsIgnoreCase(authority, expected.getEncodedAuthority())) {
+            result = "package_component_mismatch";
+        } else if (supplied.getQuery() != null || supplied.getFragment() != null) {
+            result = "unexpected_uri_components";
+        } else if (!StringUtil.equalsIgnoreCase(path, expected.getPath())) {
+            result = "certificate_component_mismatch";
+        } else {
+            result = "representation_mismatch";
+        }
+        span.setAttribute(AttributeName.redirect_validation_result.name(), result);
+    }
+
+    private static boolean isSafeToEmitRedirectUri(@NonNull final String redirectUri,
+                                                   @NonNull final String expectedRedirectUri) {
+        // URI shape alone cannot establish that caller-controlled values are safe to export.
+        return !StringUtil.isNullOrEmpty(expectedRedirectUri)
+                && StringUtil.equalsIgnoreCase(redirectUri, expectedRedirectUri);
     }
 
     @Override

@@ -38,6 +38,8 @@ import com.microsoft.identity.common.adal.internal.AuthenticationConstants.Broke
 import com.microsoft.identity.common.internal.broker.BrokerValidator
 import com.microsoft.identity.common.internal.broker.PackageHelper
 import com.microsoft.identity.common.internal.providers.oauth2.AuthorizationActivity
+import com.microsoft.identity.common.java.logging.DiagnosticContext
+import com.microsoft.identity.common.java.logging.RequestContext
 import com.microsoft.identity.common.java.opentelemetry.DefaultOTelSpanFactory
 import com.microsoft.identity.common.java.opentelemetry.IOTelSpanFactory
 import com.microsoft.identity.common.java.opentelemetry.OTelUtility
@@ -119,7 +121,7 @@ class ComplianceRemediationHandlerTest {
         handler = ComplianceRemediationHandler(activity, launcher, {
             beforeActiveCheck?.invoke()
             if (active) webView else null
-        }, recheck, errors, telemetry)
+        }, recheck, errors, telemetry, "synthetic-correlation")
     }
 
     @After
@@ -129,6 +131,42 @@ class ComplianceRemediationHandlerTest {
         validators.close()
         helpers.close()
         OTelUtility.setSpanFactory(DefaultOTelSpanFactory())
+    }
+
+    @Test
+    fun launchPassesRequestCorrelationIdDespiteDifferentAmbientContext() {
+        val originalContext = DiagnosticContext.INSTANCE.requestContext
+        try {
+            DiagnosticContext.INSTANCE.setRequestContext(RequestContext().apply {
+                put(DiagnosticContext.CORRELATION_ID, "unrelated-correlation")
+            })
+            assertTrue(handler.tryLaunch())
+            handler.onRemediationActivityResult()
+            assertTrue(handler.tryLaunch())
+
+            verify(launcher, times(2)).launch(argThat {
+                getStringExtra("correlation_id") == "synthetic-correlation"
+            })
+        } finally {
+            DiagnosticContext.INSTANCE.setRequestContext(originalContext)
+        }
+    }
+
+    @Test
+    fun launchOmitsMissingOrBlankCorrelationIdWithoutBlockingRemediation() {
+        for (correlationId in listOf(null, "", "   ")) {
+            val uncorrelatedHandler = ComplianceRemediationHandler(activity, launcher, { webView },
+                recheck, errors, ComplianceRemediationTelemetry(activity, correlationId, null), correlationId)
+            try {
+                assertTrue(uncorrelatedHandler.tryLaunch())
+            } finally {
+                uncorrelatedHandler.invalidate()
+                uncorrelatedHandler.finishTelemetry()
+            }
+        }
+        verify(launcher, times(3)).launch(argThat {
+            !hasExtra("correlation_id")
+        })
     }
 
     @Test

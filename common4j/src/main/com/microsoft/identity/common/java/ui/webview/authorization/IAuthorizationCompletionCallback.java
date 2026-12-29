@@ -25,6 +25,7 @@ package com.microsoft.identity.common.java.ui.webview.authorization;
 import com.microsoft.identity.common.java.providers.RawAuthorizationResult;
 
 import edu.umd.cs.findbugs.annotations.NonNull;
+import edu.umd.cs.findbugs.annotations.Nullable;
 
 /**
  * This is the callback interface to send the authorization challenge response
@@ -33,6 +34,19 @@ import edu.umd.cs.findbugs.annotations.NonNull;
  * TODO AuthenticationActivity should implement the onChallengeResponseReceived method and call Activity.setResult() and Activity.finish() to return the UI response to the caller.
  */
 public interface IAuthorizationCompletionCallback {
+    /**
+     * Returns the original authorization-request URL, not a navigation or continuation URL.
+     * WebView hosts must provide this context for native passkey endpoint policy evaluation.
+     * The policy reads it only while observation is enabled and treats unavailable context
+     * as a missing endpoint rather than trusting the current navigation.
+     *
+     * @return the original authorization-request URL, or null if unavailable
+     */
+    @Nullable
+    default String getOriginalAuthorizationRequestUrl() {
+        return null;
+    }
+
     /**
      * Send the authorization challenge response back to the activity.
      *
