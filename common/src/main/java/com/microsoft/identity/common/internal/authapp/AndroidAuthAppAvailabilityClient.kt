@@ -12,6 +12,8 @@ import android.os.CancellationSignal
 import androidx.annotation.RequiresApi
 import com.microsoft.identity.common.adal.internal.AuthenticationConstants.Broker.AZURE_AUTHENTICATOR_APP_PACKAGE_NAME
 import com.microsoft.identity.common.internal.broker.IBrokerValidator
+import com.microsoft.identity.common.java.authapp.AuthAppRestoreLookupOutcome
+import com.microsoft.identity.common.java.authapp.AuthAppRestoreLookupResult
 import kotlinx.coroutines.CancellationException
 import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.suspendCancellableCoroutine
@@ -222,6 +224,164 @@ internal class AndroidAuthAppAvailabilityClient(
             value.none { it.isWhitespace() || it.isISOControl() || it == '\uFFFD' }
     }
 
+    /**
+     * TEMPORARY (retired when AuthUX PBI 3825572 ships): opt-in `fields=restore` query for one
+     * normalized UPN. It shares [query]'s worker permits and timeout but never alters that path;
+     * the existing strict two-column parser is not used here. Never throws.
+     */
+    @RequiresApi(Build.VERSION_CODES.O)
+    suspend fun queryRestore(hint: String): AuthAppRestoreLookupResult {
+        if (!permits.tryAcquire()) return restoreFailure(AuthAppRestoreLookupOutcome.TIMEOUT)
+        var dispatched = false
+        try {
+            return withTimeoutOrNull(timeoutMs) {
+                suspendCancellableCoroutine { continuation ->
+                    val signal = CancellationSignal()
+                    continuation.invokeOnCancellation { signal.cancel() }
+                    Dispatchers.IO.dispatch(EmptyCoroutineContext) {
+                        try {
+                            if (continuation.isActive) {
+                                continuation.resume(queryRestoreOnWorker(hint, signal))
+                            }
+                        } finally {
+                            permits.release()
+                        }
+                    }
+                    dispatched = true
+                }
+            } ?: restoreFailure(AuthAppRestoreLookupOutcome.TIMEOUT)
+        } finally {
+            if (!dispatched) permits.release()
+        }
+    }
+
+    @RequiresApi(Build.VERSION_CODES.O)
+    private fun queryRestoreOnWorker(hint: String, signal: CancellationSignal): AuthAppRestoreLookupResult {
+        return try {
+            queryRestoreBlocking(hint, signal)
+        } catch (_: RuntimeException) {
+            restoreFailure(AuthAppRestoreLookupOutcome.ERROR)
+        }
+    }
+
+    @RequiresApi(Build.VERSION_CODES.O)
+    private fun queryRestoreBlocking(hint: String, signal: CancellationSignal): AuthAppRestoreLookupResult {
+        val providerInfo = context.packageManager.resolveContentProvider(AUTHORITY, 0)
+            ?: return restoreFailure(AuthAppRestoreLookupOutcome.PROVIDER_UNAVAILABLE)
+        if (providerInfo.packageName != AZURE_AUTHENTICATOR_APP_PACKAGE_NAME ||
+            !validator.isValidBrokerPackage(AZURE_AUTHENTICATOR_APP_PACKAGE_NAME)
+        ) return restoreFailure(AuthAppRestoreLookupOutcome.PROVIDER_UNAVAILABLE)
+
+        val attemptId = UUID.randomUUID().toString()
+        val arguments = Bundle().apply {
+            putString(ARG_SCOPE, SCOPE_ONE)
+            putString(ARG_ATTEMPT_ID, attemptId)
+            // The provider percent-decodes upn once and keeps literal '+'; the hint is already decoded, so
+            // escape only '%' to make that decode return the exact hint matched below.
+            putString(ARG_UPN, hint.replace("%", "%25"))
+            putString(ARG_FIELDS, FIELDS_RESTORE)
+        }
+
+        signal.throwIfCanceled()
+        val cursor = context.contentResolver.query(ENDPOINT, null, arguments, signal)
+            ?: return restoreFailure(AuthAppRestoreLookupOutcome.ERROR)
+        return cursor.use {
+            try {
+                parseRestore(it, attemptId, hint, signal)
+            } catch (_: RuntimeException) {
+                restoreFailure(AuthAppRestoreLookupOutcome.ERROR)
+            }
+        }
+    }
+
+    /**
+     * Parses a `fields=restore` response for [expectedUpn], the normalized, lower-case UPN that was
+     * queried. A response without the `fields=restore` extra, or with the legacy two-column
+     * schema, is [AuthAppRestoreLookupOutcome.FIELDS_UNSUPPORTED]. The restore fields are computed
+     * independently of availability, so a partial (`complete=false`) answer is still honored; its
+     * NULL flags are [AuthAppRestoreLookupOutcome.ERROR].
+     */
+    internal fun parseRestore(
+        cursor: Cursor,
+        attemptId: String,
+        expectedUpn: String,
+        signal: CancellationSignal
+    ): AuthAppRestoreLookupResult {
+        val extras = cursor.extras
+        if (extras.getInt(EXTRA_PROTOCOL_VERSION, -1) != PROTOCOL_VERSION ||
+            extras.getString(ARG_ATTEMPT_ID) != attemptId ||
+            extras.getString(ARG_SCOPE) != SCOPE_ONE
+        ) return restoreFailure(AuthAppRestoreLookupOutcome.ERROR)
+
+        when (extras.getString(EXTRA_STATUS)) {
+            STATUS_OK -> Unit
+            STATUS_TIMEOUT -> return restoreFailure(AuthAppRestoreLookupOutcome.TIMEOUT)
+            else -> return restoreFailure(AuthAppRestoreLookupOutcome.ERROR)
+        }
+
+        @Suppress("DEPRECATION")
+        val complete = extras[EXTRA_COMPLETE]
+        if (complete !is Boolean) return restoreFailure(AuthAppRestoreLookupOutcome.ERROR)
+        if (extras.getString(EXTRA_FIELDS) != FIELDS_RESTORE) {
+            return restoreFailure(AuthAppRestoreLookupOutcome.FIELDS_UNSUPPORTED)
+        }
+
+        return readRestoreRow(cursor, expectedUpn, signal)
+    }
+
+    private fun readRestoreRow(
+        cursor: Cursor,
+        expectedUpn: String,
+        signal: CancellationSignal
+    ): AuthAppRestoreLookupResult {
+        val names = cursor.columnNames
+        val columns = names.toSet()
+        if (columns == LEGACY_COLUMNS && names.size == LEGACY_COLUMNS.size) {
+            return restoreFailure(AuthAppRestoreLookupOutcome.FIELDS_UNSUPPORTED)
+        }
+        if (columns != RESTORE_COLUMNS || names.size != RESTORE_COLUMNS.size) {
+            return restoreFailure(AuthAppRestoreLookupOutcome.ERROR)
+        }
+
+        // A single-account query can match at most one row; anything else is ambiguous.
+        if (cursor.count != 1) return restoreFailure(AuthAppRestoreLookupOutcome.NO_MATCH)
+
+        signal.throwIfCanceled()
+        val upnColumn = cursor.getColumnIndex(COLUMN_UPN)
+        val stateColumn = cursor.getColumnIndex(COLUMN_STATE)
+        val needsRestoreColumn = cursor.getColumnIndex(COLUMN_NEEDS_RESTORE)
+        val passkeyColumn = cursor.getColumnIndex(COLUMN_IS_PASSKEY)
+        if (!cursor.moveToNext() ||
+            cursor.getType(upnColumn) != Cursor.FIELD_TYPE_STRING ||
+            cursor.getType(stateColumn) != Cursor.FIELD_TYPE_STRING
+        ) return restoreFailure(AuthAppRestoreLookupOutcome.ERROR)
+
+        val upn = cursor.getString(upnColumn)?.lowercase(Locale.ROOT)
+            ?: return restoreFailure(AuthAppRestoreLookupOutcome.ERROR)
+        if (upn != expectedUpn) return restoreFailure(AuthAppRestoreLookupOutcome.NO_MATCH)
+        if (cursor.getString(stateColumn) !in KNOWN_STATES) {
+            return restoreFailure(AuthAppRestoreLookupOutcome.ERROR)
+        }
+
+        val needsRestore = readFlag(cursor, needsRestoreColumn)
+            ?: return restoreFailure(AuthAppRestoreLookupOutcome.ERROR)
+        if (!needsRestore) return restoreFailure(AuthAppRestoreLookupOutcome.NOT_NEEDED)
+        return AuthAppRestoreLookupResult(
+            AuthAppRestoreLookupOutcome.NEEDS_RESTORE,
+            readFlag(cursor, passkeyColumn) == true
+        )
+    }
+
+    /** Reads an INTEGER 1/0 flag; NULL, other types and other values are null (unknown). */
+    private fun readFlag(cursor: Cursor, column: Int): Boolean? {
+        if (cursor.getType(column) != Cursor.FIELD_TYPE_INTEGER) return null
+        return when (cursor.getLong(column)) {
+            1L -> true
+            0L -> false
+            else -> null
+        }
+    }
+
     private companion object {
         const val AUTHORITY = "$AZURE_AUTHENTICATOR_APP_PACKAGE_NAME.authapp.availability"
         val ENDPOINT: Uri = Uri.parse("content://$AUTHORITY/v1/availability")
@@ -229,11 +389,16 @@ internal class AndroidAuthAppAvailabilityClient(
         const val ARG_SCOPE = "scope"
         const val ARG_ATTEMPT_ID = "attempt_id"
         const val ARG_UPN = "upn"
+        const val ARG_FIELDS = "fields"
         const val EXTRA_PROTOCOL_VERSION = "protocol_version"
         const val EXTRA_STATUS = "status"
         const val EXTRA_COMPLETE = "complete"
+        const val EXTRA_FIELDS = "fields"
         const val COLUMN_UPN = "upn"
         const val COLUMN_STATE = "state"
+        const val COLUMN_NEEDS_RESTORE = "needs_restore"
+        const val COLUMN_IS_PASSKEY = "is_passkey"
+        const val FIELDS_RESTORE = "restore"
         const val SCOPE_ONE = "one"
         const val SCOPE_ALL = "all"
         const val STATUS_OK = "OK"
@@ -263,5 +428,10 @@ internal class AndroidAuthAppAvailabilityClient(
         const val MAX_UPN_LENGTH = 320
         val invalidResponse = AvailabilityResult.Omitted(AvailabilityOutcome.INVALID_RESPONSE)
         val workerPermits = Semaphore(2)
+        val LEGACY_COLUMNS = setOf(COLUMN_UPN, COLUMN_STATE)
+        val RESTORE_COLUMNS = setOf(COLUMN_UPN, COLUMN_STATE, COLUMN_NEEDS_RESTORE, COLUMN_IS_PASSKEY)
+        val KNOWN_STATES = setOf(STATE_AVAILABLE, STATE_UNKNOWN, STATE_UNAVAILABLE)
+
+        fun restoreFailure(outcome: AuthAppRestoreLookupOutcome) = AuthAppRestoreLookupResult(outcome, false)
     }
 }
