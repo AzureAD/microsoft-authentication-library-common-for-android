@@ -16,7 +16,13 @@ parameters:
 steps:
 - task: Gradle@3
   displayName: generate dependencies lockfile
+  ${{ if eq(parameters.project, 'AADAuthenticator') }}:
+    env:
+      ORG_GRADLE_PROJECT_brokerTelemetryAriaToken: $(brokerTelemetryAriaToken)
+      ORG_GRADLE_PROJECT_otelAriaToken: $(otelAriaToken)
   inputs:
+    ${{ if eq(parameters.project, 'AADAuthenticator') }}:
+      options: --no-build-cache --no-configuration-cache
     tasks: ${{ parameters.project }}:dependencies --configuration=${{ parameters.configuration }} --write-locks
 - task: ComponentGovernanceComponentDetection@0
   inputs:

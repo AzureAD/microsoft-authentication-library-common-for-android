@@ -52,7 +52,10 @@ jobs:
   - template: ../generate-sbom.yml
     parameters:
       project: ${{ parameters.project }}
-      buildDropPath: $(Build.SourcesDirectory)/${{ parameters.project }}/build/
+      ${{ if eq(parameters.project, 'AADAuthenticator') }}:
+        buildDropPath: $(Build.SourcesDirectory)/${{ parameters.project }}/build/outputs/aar
+      ${{ else }}:
+        buildDropPath: $(Build.SourcesDirectory)/${{ parameters.project }}/build/
       configuration: ${{ parameters.sbomConfiguration }}
   - template: ../spotbugs.yml
     parameters:
