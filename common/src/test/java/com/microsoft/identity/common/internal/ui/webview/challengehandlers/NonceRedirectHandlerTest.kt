@@ -122,6 +122,27 @@ class NonceRedirectHandlerTest {
     }
 
     @Test
+    fun `nonstandard port preserves navigation without credential headers`() {
+        val url = "https://$TRUSTED_HOST:8443/common"
+        handler.processChallenge(URL(url))
+        assertFalse(captureLoadedHeaders(url).containsKey(AuthenticationConstants.Broker.PRT_RESPONSE_HEADER))
+        assertSharedHeadersUnmutated()
+    }
+
+    @Test
+    fun `nonce rollback retains previous HTTPS and cloud checks`() {
+        CommonFlightsManager.initializeCommonFlightsManager(
+            ValidationOffFlightsManager(CommonFlight.VALIDATE_NONCE_REDIRECT)
+        )
+        val url = "https://$TRUSTED_HOST/common/authorize?sso_nonce=sample"
+        handler.processChallenge(URL(url))
+        assertEquals(prtHeaderValue, captureLoadedHeaders(url)[AuthenticationConstants.Broker.PRT_RESPONSE_HEADER])
+        assertTrue(NonceRedirectHandler.shouldForwardCredentialHeaders("https://$TRUSTED_HOST:8443/common"))
+        assertFalse(NonceRedirectHandler.shouldForwardCredentialHeaders("http://$TRUSTED_HOST/common"))
+        assertFalse(NonceRedirectHandler.shouldForwardCredentialHeaders("https://unknown.invalid/common"))
+    }
+
+    @Test
     fun `https trusted host forwards the PRT credential header`() {
         val url = "https://$TRUSTED_HOST/common/oauth2/authorize?sso_nonce=abc"
 
@@ -435,9 +456,11 @@ class NonceRedirectHandlerTest {
             override fun getRefreshTokenCredential(inputUrl: String, username: String): String? = null
         }
 
+        private val NonceValidationOffFlightsManager =
+            ValidationOffFlightsManager(CommonFlight.ENABLE_NONCE_REDIRECT_CREDENTIAL_HEADER_VALIDATION)
+
         /**
-         * Inline test [IFlightsManager] whose provider returns `false` only for
-         * [CommonFlight.ENABLE_NONCE_REDIRECT_CREDENTIAL_HEADER_VALIDATION] and each flight's own
+         * Inline test [IFlightsManager] whose provider returns `false` only for [disabled] and each flight's own
          * default for everything else, so the kill-switch-off path can be exercised without
          * disturbing unrelated flights.
          *
@@ -446,12 +469,10 @@ class NonceRedirectHandlerTest {
          * not visible from Kotlin test sources without enabling kapt. This mirrors the approach in
          * `SwitchBrowserActivityTest`.
          */
-        private object NonceValidationOffFlightsManager : IFlightsManager {
+        private class ValidationOffFlightsManager(disabled: CommonFlight) : IFlightsManager {
             private val provider = object : IFlightsProvider {
                 override fun isFlightEnabled(flightConfig: IFlightConfig): Boolean =
-                    if (flightConfig.key ==
-                        CommonFlight.ENABLE_NONCE_REDIRECT_CREDENTIAL_HEADER_VALIDATION.key
-                    ) {
+                    if (flightConfig.key == disabled.key) {
                         false
                     } else {
                         flightConfig.defaultValue as Boolean

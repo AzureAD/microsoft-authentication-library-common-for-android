@@ -623,7 +623,28 @@ public enum CommonFlight implements IFlightConfig {
             owner = "abhpathak",
             type = FlagType.RELEASE,
             premortem = "docs/premortem/ENABLE_AUTH_APP_RESTORE_GUIDANCE-Premortem.md")
-    ENABLE_AUTH_APP_RESTORE_GUIDANCE("EnableAuthAppRestoreGuidance", false);
+    ENABLE_AUTH_APP_RESTORE_GUIDANCE("EnableAuthAppRestoreGuidance", false),
+
+    /** Applies the shared destination policy within the existing nonce header check. */
+    @FlightMeta(
+            owner = "androididentity",
+            type = FlagType.KILL_SWITCH,
+            premortem = "docs/premortem/VALIDATE_NONCE_REDIRECT-Premortem.md")
+    VALIDATE_NONCE_REDIRECT("ValidateNonceRedirect", true),
+
+    /** Applies the shared destination policy to cross-cloud redirects. */
+    @FlightMeta(
+            owner = "androididentity",
+            type = FlagType.KILL_SWITCH,
+            premortem = "docs/premortem/VALIDATE_CROSS_CLOUD_REDIRECT-Premortem.md")
+    VALIDATE_CROSS_CLOUD_REDIRECT("ValidateCrossCloudRedirect", true),
+
+    /** Applies the shared destination policy to browser continuation actions. */
+    @FlightMeta(
+            owner = "androididentity",
+            type = FlagType.KILL_SWITCH,
+            premortem = "docs/premortem/VALIDATE_SWITCH_BROWSER_ACTION-Premortem.md")
+    VALIDATE_SWITCH_BROWSER_ACTION("ValidateSwitchBrowserAction", true);
 
     private String key;
     private Object defaultValue;

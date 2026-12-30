@@ -916,7 +916,7 @@ public class AzureActiveDirectoryWebViewClient extends OAuth2WebViewClient {
                 return processBrokerExternalBrowserRedirect(view, url);
             } else if (isHeaderForwardingRequiredUri(url)) {
                 processHeaderForwardingRequiredUri(view, url);
-            } else if (CommonFlightsManager.INSTANCE.getFlightsProvider().isFlightEnabled(CommonFlight.ENABLE_ATTACH_PRT_HEADER_WHEN_CROSS_CLOUD) && isCrossCloudRedirect(formattedURL)) {
+            } else if (CommonFlightsManager.INSTANCE.getFlightsProvider().isFlightEnabled(CommonFlight.ENABLE_ATTACH_PRT_HEADER_WHEN_CROSS_CLOUD) && isCrossCloudRedirect(url)) {
                 Logger.info(methodTag,"Navigation contains cross cloud redirect.");
                 processCrossCloudRedirect(view, url);
             } else if (mInWebCpFlow && isWebCpEnrollmentUrl(url)) {
@@ -1436,11 +1436,15 @@ public class AzureActiveDirectoryWebViewClient extends OAuth2WebViewClient {
         return false;
     }
 
-    private boolean isCrossCloudRedirect(@NonNull final String url) {
+    private boolean isCrossCloudRedirect(@NonNull final String destination) {
         try {
-            final URL currentUrl = new URL(url);
-            final URL startUrl = new URL(mRequestUrl);
-            if (AzureActiveDirectory.isValidCloudHost(currentUrl) && AzureActiveDirectory.isValidCloudHost(startUrl)) {
+            final boolean validate = CommonFlightsManager.INSTANCE.getFlightsProvider()
+                    .isFlightEnabled(CommonFlight.VALIDATE_CROSS_CLOUD_REDIRECT);
+            final String url = validate ? destination : destination.toLowerCase(Locale.US);
+            final boolean trusted = validate
+                    ? TrustedRedirectValidator.isTrusted(url)
+                    : AzureActiveDirectory.isValidCloudHost(new URL(url));
+            if (trusted && AzureActiveDirectory.isValidCloudHost(new URL(mRequestUrl))) {
                 final Authority startUrlAuthority = Authority.getAuthorityFromAuthorityUrl(mRequestUrl);
                 final Authority currentLoadedUrlAuthority = Authority.getAuthorityFromAuthorityUrl(url);
                 if (!startUrlAuthority.getAuthorityURL().getHost().equalsIgnoreCase(currentLoadedUrlAuthority.getAuthorityURL().getHost())) {
@@ -2523,7 +2527,7 @@ public class AzureActiveDirectoryWebViewClient extends OAuth2WebViewClient {
         final String methodTag = TAG + ":processCrossCloudRedirect";
 
         final Span span = OTelUtility.createSpanFromParent(SpanName.ProcessCrossCloudRedirect.name(), mSpanContext);
-        final ReAttachPrtHeaderHandler reAttachPrtHeaderHandler = new ReAttachPrtHeaderHandler(view, mRequestHeaders, span);
+        final ReAttachPrtHeaderHandler reAttachPrtHeaderHandler = ReAttachPrtHeaderHandler.forCrossCloud(view, mRequestHeaders, span);
         reAttachPrtHeader(url, reAttachPrtHeaderHandler, view, methodTag, span);
     }
 

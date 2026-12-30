@@ -25,14 +25,18 @@ package com.microsoft.identity.common.internal.ui.webview.switchbrowser
 import android.net.Uri
 import com.microsoft.identity.common.adal.internal.AuthenticationConstants.Broker
 import com.microsoft.identity.common.adal.internal.AuthenticationConstants.SWITCH_BROWSER
+import com.microsoft.identity.common.internal.ui.webview.challengehandlers.NonceRedirectHandler
 import com.microsoft.identity.common.java.exception.ClientException
 import com.microsoft.identity.common.java.flighting.CommonFlight
 import com.microsoft.identity.common.java.flighting.CommonFlightsManager
+import com.microsoft.identity.common.java.providers.microsoft.azureactivedirectory.AzureActiveDirectory
+import com.microsoft.identity.common.java.providers.microsoft.azureactivedirectory.AzureActiveDirectoryCloud
 import io.mockk.every
 import io.mockk.mockkObject
 import io.mockk.unmockkAll
 import org.junit.After
 import org.junit.Assert
+import org.junit.Before
 import org.junit.Test
 import org.junit.runner.RunWith
 import org.robolectric.RobolectricTestRunner
@@ -42,8 +46,53 @@ class SwitchBrowserUriHelperTest {
 
     companion object {
         private const val CODE = "your-switch-browser-code"
-        private const val ACTION_URI = "https://login.microsoftonline.com/switchbrowser/process"
+        private const val HOST = "continuation.example.test"
+        private const val ACTION_URI = "https://$HOST/switchbrowser/process"
         private const val STATE = "123"
+    }
+
+    @Before
+    fun seedActionCloud() {
+        AzureActiveDirectory.putCloud(HOST, AzureActiveDirectoryCloud(HOST, HOST, listOf(HOST)))
+    }
+
+    private fun redirectFor(action: String): Uri =
+        Uri.parse(Broker.NEW_BROKER_REDIRECT_URI).buildUpon()
+            .appendQueryParameter(SWITCH_BROWSER.CODE, CODE)
+            .appendQueryParameter(SWITCH_BROWSER.ACTION_URI, action)
+            .appendQueryParameter(SWITCH_BROWSER.STATE, STATE)
+            .build()
+
+    @Test
+    fun `process and resume reject fragments before building the continuation`() {
+        val action = "$ACTION_URI#section"
+        val process = Assert.assertThrows(ClientException::class.java) {
+            SwitchBrowserUriHelper.buildProcessUri(redirectFor(action))
+        }
+        val resume = Assert.assertThrows(ClientException::class.java) {
+            SwitchBrowserUriHelper.buildResumeUri(action, STATE)
+        }
+        Assert.assertEquals(ClientException.MALFORMED_URL, process.errorCode)
+        Assert.assertEquals(ClientException.MALFORMED_URL, resume.errorCode)
+    }
+
+    @Test
+    fun `action rollback preserves process and resume and accepts legacy port`() {
+        val action = "https://$HOST:8443/resume"
+        Assert.assertThrows(ClientException::class.java) {
+            SwitchBrowserUriHelper.buildResumeUri(action, STATE)
+        }
+        val provider = CommonFlightsManager.getFlightsProvider()
+        mockkObject(provider)
+        every { provider.isFlightEnabled(CommonFlight.VALIDATE_SWITCH_BROWSER_ACTION) } returns false
+        val process = SwitchBrowserUriHelper.buildProcessUri(redirectFor(ACTION_URI))
+        Assert.assertEquals(HOST, process.host)
+        Assert.assertEquals(CODE, process.getQueryParameter(SWITCH_BROWSER.CODE))
+        val resume = SwitchBrowserUriHelper.buildResumeUri("https://$HOST/resume", STATE)
+        Assert.assertEquals(HOST, resume.host)
+        Assert.assertEquals("/resume", resume.path)
+        Assert.assertEquals(8443, SwitchBrowserUriHelper.buildResumeUri(action, STATE).port)
+        Assert.assertFalse(NonceRedirectHandler.shouldForwardCredentialHeaders(action))
     }
 
     @Test

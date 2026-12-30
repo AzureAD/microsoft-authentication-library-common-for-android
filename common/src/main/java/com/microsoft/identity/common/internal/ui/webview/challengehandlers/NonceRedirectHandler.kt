@@ -27,6 +27,7 @@ import com.microsoft.identity.common.java.broker.CommonRefreshTokenCredentialPro
 import com.microsoft.identity.common.adal.internal.AuthenticationConstants
 import com.microsoft.identity.common.adal.internal.AuthenticationConstants.Broker.SSO_NONCE_PARAMETER
 import com.microsoft.identity.common.adal.internal.util.StringExtensions
+import com.microsoft.identity.common.internal.ui.webview.TrustedRedirectValidator
 import com.microsoft.identity.common.java.flighting.CommonFlight
 import com.microsoft.identity.common.java.flighting.CommonFlightsManager
 import com.microsoft.identity.common.java.opentelemetry.AttributeName
@@ -211,6 +212,9 @@ class NonceRedirectHandler(
          */
         @JvmStatic
         fun isRedirectTrustedForHeaderForwarding(url: String): Boolean {
+            if (CommonFlightsManager.getFlightsProvider().isFlightEnabled(CommonFlight.VALIDATE_NONCE_REDIRECT)) {
+                return TrustedRedirectValidator.isTrusted(url)
+            }
             return try {
                 val parsed = URL(url)
                 parsed.protocol.equals("https", ignoreCase = true) &&
