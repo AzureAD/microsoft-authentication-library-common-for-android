@@ -2991,6 +2991,35 @@ public class AzureActiveDirectoryWebViewClientTest {
         assertTrue(mWebViewClient.shouldOverrideUrlLoading(mMockWebView, TEST_CROSS_CLOUD_REDIRECT_URL));
     }
 
+    @Test
+    public void testCrossCloudRedirectSpanCarriesRequestAttributes() {
+        final AuthorizationActivity host = Mockito.mock(AuthorizationActivity.class);
+        when(host.getApplicationContext()).thenReturn(mContext);
+        when(host.getOtelContext()).thenReturn(Baggage.builder()
+                .put(AttributeName.calling_package_name.name(), "com.example.caller")
+                .build().storeInContext(io.opentelemetry.context.Context.root()));
+        final AzureActiveDirectoryWebViewClient client = new AzureActiveDirectoryWebViewClient(
+                host, Mockito.mock(IAuthorizationCompletionCallback.class), url -> { },
+                TEST_REDIRECT_URI, Mockito.mock(SwitchBrowserProtocolCoordinator.class), "homeTenantId", false);
+        DiagnosticContext.INSTANCE.getRequestContext().put(
+                DiagnosticContext.CORRELATION_ID, "request-correlation");
+        client.setRequestHeaders(mRequestHeaders);
+        client.setRequestUrl(TEST_PUBLIC_CLOUD_REDIRECT_URL);
+        final CapturingSpanFactory spanFactory =
+                new CapturingSpanFactory(SpanName.ProcessCrossCloudRedirect.name());
+        OTelUtility.setSpanFactory(spanFactory);
+
+        assertTrue(client.shouldOverrideUrlLoading(mMockWebView, TEST_CROSS_CLOUD_REDIRECT_URL));
+
+        final RecordingSpan span = spanFactory.captured();
+        assertNotNull(span);
+        assertEquals("homeTenantId", span.attribute(AttributeName.tenant_id.name()));
+        assertEquals("com.example.caller", span.attribute(AttributeName.calling_package_name.name()));
+        assertEquals("request-correlation", span.attribute(AttributeName.correlation_id.name()));
+        assertEquals(false, span.attribute(
+                AttributeName.cross_cloud_redirect_credential_header_stripped.name()));
+    }
+
     // ---------------------------------------------------------------------------------------------
     // CWE-918: caller-side (catch(Throwable)) fallback gate in processNonceAndReAttachHeaders.
     //

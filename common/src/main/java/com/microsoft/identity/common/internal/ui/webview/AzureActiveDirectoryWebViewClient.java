@@ -1445,12 +1445,14 @@ public class AzureActiveDirectoryWebViewClient extends OAuth2WebViewClient {
             // Detection is by cloud host only. ReAttachPrtHeaderHandler.forCrossCloud applies the
             // stricter destination policy, so a rejected destination loads without credential headers
             // instead of falling through to a later branch that attaches them.
-            if (AzureActiveDirectory.isValidCloudHost(new URL(url))
-                    && AzureActiveDirectory.isValidCloudHost(new URL(mRequestUrl))) {
+            final URL currentUrl = new URL(url);
+            final URL startUrl = new URL(mRequestUrl);
+            if (AzureActiveDirectory.isValidCloudHost(currentUrl)
+                    && AzureActiveDirectory.isValidCloudHost(startUrl)) {
                 if (validate) {
                     // Compare hosts directly: authority parsing rejects destinations without a path.
-                    final boolean crossCloud = !getCanonicalCloudHost(new URL(mRequestUrl))
-                            .equalsIgnoreCase(getCanonicalCloudHost(new URL(url)));
+                    final boolean crossCloud = !getCanonicalCloudHost(startUrl)
+                            .equalsIgnoreCase(getCanonicalCloudHost(currentUrl));
                     if (crossCloud) {
                         Logger.info(TAG, "Detected a cross cloud redirect.");
                     }
@@ -2548,7 +2550,7 @@ public class AzureActiveDirectoryWebViewClient extends OAuth2WebViewClient {
     private void processCrossCloudRedirect(@NonNull final WebView view, @NonNull final String url) {
         final String methodTag = TAG + ":processCrossCloudRedirect";
 
-        final Span span = OTelUtility.createSpanFromParent(SpanName.ProcessCrossCloudRedirect.name(), mSpanContext);
+        final Span span = createSpanWithAttributesFromParent(SpanName.ProcessCrossCloudRedirect.name());
         final ReAttachPrtHeaderHandler reAttachPrtHeaderHandler = ReAttachPrtHeaderHandler.forCrossCloud(view, mRequestHeaders, span);
         reAttachPrtHeader(url, reAttachPrtHeaderHandler, view, methodTag, span);
     }

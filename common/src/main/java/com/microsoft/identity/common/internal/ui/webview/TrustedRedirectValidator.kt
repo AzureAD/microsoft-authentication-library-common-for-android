@@ -37,12 +37,13 @@ internal object TrustedRedirectValidator {
 
     /** Checks syntax before discovery. Callers must still validate the returned cloud host. */
     fun parseDestination(url: String, allowFragment: Boolean = true): URL? {
+        if (!allowFragment && '#' in url) return null
         return try {
-            val uri = URI(url)
+            // URI rejects characters such as { } | ^ that WebView accepts in a query. The authority
+            // ends before the query and fragment, so only the part preceding them needs strict parsing.
+            val uri = URI(url.substringBefore('#').substringBefore('?'))
             val host = uri.host ?: return null
-            if (!"https".equals(uri.scheme, ignoreCase = true) || uri.rawUserInfo != null ||
-                (!allowFragment && uri.rawFragment != null)
-            ) return null
+            if (!"https".equals(uri.scheme, ignoreCase = true) || uri.rawUserInfo != null) return null
 
             // Compare the raw authority as well: a parsed port alone loses empty port delimiters.
             if (uri.rawAuthority != host && uri.rawAuthority != "$host:443") return null

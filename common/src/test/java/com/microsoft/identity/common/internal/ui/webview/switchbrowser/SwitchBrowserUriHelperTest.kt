@@ -77,6 +77,17 @@ class SwitchBrowserUriHelperTest {
     }
 
     @Test
+    fun `process and resume accept unencoded query characters`() {
+        val action = "$ACTION_URI?context={a|b}"
+        val process = SwitchBrowserUriHelper.buildProcessUri(redirectFor(action))
+        val resume = SwitchBrowserUriHelper.buildResumeUri(action, STATE)
+        Assert.assertEquals("{a|b}", process.getQueryParameter("context"))
+        Assert.assertEquals(CODE, process.getQueryParameter(SWITCH_BROWSER.CODE))
+        Assert.assertEquals("{a|b}", resume.getQueryParameter("context"))
+        Assert.assertEquals(STATE, resume.getQueryParameter(SWITCH_BROWSER.STATE))
+    }
+
+    @Test
     fun `process and resume reject cleartext and user info destinations`() {
         for (action in listOf("http://$HOST/resume", "https://user@$HOST/resume")) {
             val process = Assert.assertThrows(ClientException::class.java) {

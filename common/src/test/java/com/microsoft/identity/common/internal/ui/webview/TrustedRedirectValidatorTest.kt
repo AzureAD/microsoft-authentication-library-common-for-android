@@ -25,6 +25,8 @@ package com.microsoft.identity.common.internal.ui.webview
 import com.microsoft.identity.common.java.providers.microsoft.azureactivedirectory.AzureActiveDirectory
 import com.microsoft.identity.common.java.providers.microsoft.azureactivedirectory.AzureActiveDirectoryCloud
 import org.junit.Assert.assertFalse
+import org.junit.Assert.assertNotNull
+import org.junit.Assert.assertNull
 import org.junit.Assert.assertTrue
 import org.junit.Before
 import org.junit.Test
@@ -44,6 +46,29 @@ class TrustedRedirectValidatorTest {
     fun `validated default HTTPS origins preserve paths queries and navigation fragments`() {
         assertTrue(TrustedRedirectValidator.isTrusted("https://$host/path?q=one%20two"))
         assertTrue(TrustedRedirectValidator.isTrusted("HTTPS://$host:443/path#section"))
+    }
+
+    @Test
+    fun `unencoded query characters do not affect origin validation`() {
+        listOf(
+            "https://$host/path?state={\"a\":[1|2]}^", "https://$host?state={a}", "https://$host/path?next=a\\@b"
+        ).forEach {
+            assertTrue(it, TrustedRedirectValidator.isTrusted(it))
+            assertNotNull(it, TrustedRedirectValidator.parseDestination(it, allowFragment = false))
+        }
+        listOf(
+            "http://$host?q={a}", "https://user@$host?q={a}", "https://$host:8443?q={a}",
+            "https://docs.example.test\\@$host?q={a}", "https://unknown.invalid?next=https://$host/{a}",
+            "https://unknown.invalid?@$host/", "https://unknown.invalid#@$host/", "https://?q=$host"
+        ).forEach { assertFalse(it, TrustedRedirectValidator.isTrusted(it)) }
+    }
+
+    @Test
+    fun `fragments are rejected when not allowed`() {
+        listOf("https://$host/path#", "https://$host/path?q={a}#section", "https://$host#a?q=b").forEach {
+            assertNull(it, TrustedRedirectValidator.parseDestination(it, allowFragment = false))
+            assertNotNull(it, TrustedRedirectValidator.parseDestination(it))
+        }
     }
 
     @Test
