@@ -56,10 +56,16 @@ class ReAttachPrtHeaderHandler private constructor(
 
     override fun processChallenge(inputUrl: String): Void? {
         val methodTag = "$TAG:processChallenge"
-        if (crossCloud && CommonFlightsManager.getFlightsProvider()
-                .isFlightEnabled(CommonFlight.VALIDATE_CROSS_CLOUD_REDIRECT) &&
+        val stripCredentialHeaders = crossCloud && CommonFlightsManager.getFlightsProvider()
+            .isFlightEnabled(CommonFlight.VALIDATE_CROSS_CLOUD_REDIRECT) &&
             !TrustedRedirectValidator.isTrusted(inputUrl)
-        ) {
+        if (crossCloud) {
+            span.setAttribute(
+                AttributeName.cross_cloud_redirect_credential_header_stripped.name,
+                stripCredentialHeaders
+            )
+        }
+        if (stripCredentialHeaders) {
             Logger.warn(
                 methodTag,
                 "Cross-cloud redirect target did not pass destination checks; " +

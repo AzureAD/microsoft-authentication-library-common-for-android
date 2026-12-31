@@ -445,6 +445,13 @@ public enum AttributeName {
     nonce_redirect_validation_flight_enabled,
 
     /**
+     * Indicates whether credential headers were stripped before loading a cross-cloud redirect because
+     * the target did not pass destination checks. Set on every cross-cloud redirect; always false when
+     * the ValidateCrossCloudRedirect flight is off. Boolean, non-PII.
+     */
+    cross_cloud_redirect_credential_header_stripped,
+
+    /**
      * The time (in milliseconds) spent on generating a keypair.
      */
     elapsed_time_keypair_generation,

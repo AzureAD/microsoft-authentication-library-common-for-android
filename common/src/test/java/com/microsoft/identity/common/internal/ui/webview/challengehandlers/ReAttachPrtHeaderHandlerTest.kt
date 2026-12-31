@@ -79,11 +79,61 @@ class ReAttachPrtHeaderHandlerTest {
         val url = "https://$host:8443/common"
         handler.processChallenge(url)
         verify(webView).loadUrl(url, mapOf("Accept" to "text/html"))
+        verify(span).setAttribute(AttributeName.cross_cloud_redirect_credential_header_stripped.name, true)
         assertEquals("sample", headers[AuthenticationConstants.Broker.PRT_RESPONSE_HEADER])
         assertEquals("Bearer sample", headers[AUTHORIZATION])
         val allowed = "https://$host:443/common"
         handler.processChallenge(allowed)
         verify(webView).loadUrl(allowed, headers)
+        verify(span).setAttribute(AttributeName.cross_cloud_redirect_credential_header_stripped.name, false)
+    }
+
+    @Test
+    fun `cross cloud header telemetry is false on rollback and absent from other flows`() {
+        val attribute = AttributeName.cross_cloud_redirect_credential_header_stripped.name
+        val url = "https://cloud.example.test:8443/common"
+        reAttachPrtHeaderHandler.processChallenge(url)
+        verify(span, never()).setAttribute(eq(attribute), anyBoolean())
+
+        val provider = CommonFlightsManager.getFlightsProvider()
+        mockkObject(provider)
+        every { provider.isFlightEnabled(CommonFlight.VALIDATE_CROSS_CLOUD_REDIRECT) } returns false
+        ReAttachPrtHeaderHandler.forCrossCloud(webView, headers, span).processChallenge(url)
+        verify(span).setAttribute(attribute, false)
+    }
+
+    @Test
+    fun `cross cloud destination without a path is still filtered`() {
+        val host = "cloud.example.test"
+        val start = "start.example.test"
+        for (cloud in listOf(start, host)) {
+            AzureActiveDirectory.putCloud(cloud, AzureActiveDirectoryCloud(cloud, cloud, listOf(cloud)))
+        }
+        val client = newWebViewClient()
+        headers[AuthenticationConstants.Broker.PRT_RESPONSE_HEADER] = "sample"
+        headers["Accept"] = "text/html"
+        client.setRequestHeaders(headers)
+        client.setRequestUrl("https://$start/organizations/authorize")
+
+        for (url in listOf("https://$host:8443", "https://$host:8443/")) {
+            assertTrue(url, client.shouldOverrideUrlLoading(webView, url))
+            verify(webView).loadUrl(url, mapOf("Accept" to "text/html"))
+        }
+    }
+
+    @Test
+    fun `alias of the starting cloud is not a cross cloud redirect`() {
+        val preferred = "preferred.alias.example.test"
+        val alias = "other.alias.example.test"
+        val cloud = AzureActiveDirectoryCloud(preferred, preferred, listOf(preferred, alias))
+        AzureActiveDirectory.putCloud(preferred, cloud)
+        AzureActiveDirectory.putCloud(alias, cloud)
+        val client = newWebViewClient()
+        client.setRequestHeaders(headers)
+        client.setRequestUrl("https://$preferred/organizations/authorize")
+
+        assertFalse(client.shouldOverrideUrlLoading(webView, "https://$alias/organizations/authorize"))
+        verify(webView, never()).loadUrl(anyString(), anyMap())
     }
 
     @Test

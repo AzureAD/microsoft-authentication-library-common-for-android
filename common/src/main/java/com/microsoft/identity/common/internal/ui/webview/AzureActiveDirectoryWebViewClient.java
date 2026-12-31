@@ -94,6 +94,7 @@ import com.microsoft.identity.common.java.opentelemetry.OTelUtility;
 import com.microsoft.identity.common.java.opentelemetry.SpanExtension;
 import com.microsoft.identity.common.java.opentelemetry.SpanName;
 import com.microsoft.identity.common.java.providers.microsoft.azureactivedirectory.AzureActiveDirectory;
+import com.microsoft.identity.common.java.providers.microsoft.azureactivedirectory.AzureActiveDirectoryCloud;
 import com.microsoft.identity.common.java.telemetry.OnboardingBlockingErrorParser;
 import com.microsoft.identity.common.java.ui.webview.authorization.IAuthorizationCompletionCallback;
 import com.microsoft.identity.common.java.challengehandlers.PKeyAuthChallenge;
@@ -1446,6 +1447,15 @@ public class AzureActiveDirectoryWebViewClient extends OAuth2WebViewClient {
             // instead of falling through to a later branch that attaches them.
             if (AzureActiveDirectory.isValidCloudHost(new URL(url))
                     && AzureActiveDirectory.isValidCloudHost(new URL(mRequestUrl))) {
+                if (validate) {
+                    // Compare hosts directly: authority parsing rejects destinations without a path.
+                    final boolean crossCloud = !getCanonicalCloudHost(new URL(mRequestUrl))
+                            .equalsIgnoreCase(getCanonicalCloudHost(new URL(url)));
+                    if (crossCloud) {
+                        Logger.info(TAG, "Detected a cross cloud redirect.");
+                    }
+                    return crossCloud;
+                }
                 final Authority startUrlAuthority = Authority.getAuthorityFromAuthorityUrl(mRequestUrl);
                 final Authority currentLoadedUrlAuthority = Authority.getAuthorityFromAuthorityUrl(url);
                 if (!startUrlAuthority.getAuthorityURL().getHost().equalsIgnoreCase(currentLoadedUrlAuthority.getAuthorityURL().getHost())) {
@@ -1458,6 +1468,17 @@ public class AzureActiveDirectoryWebViewClient extends OAuth2WebViewClient {
             Logger.warn(TAG, "Failure in detecting if it is a cross cloud redirect url." + throwable);
         }
         return false;
+    }
+
+    /**
+     * Returns the preferred network host of the cloud that owns the URL's host, so that aliases of the
+     * same cloud compare as equal. Falls back to the URL's own host when no preferred host is known.
+     */
+    @NonNull
+    private static String getCanonicalCloudHost(@NonNull final URL url) {
+        final AzureActiveDirectoryCloud cloud = AzureActiveDirectory.getAzureActiveDirectoryCloud(url);
+        final String preferredHost = cloud == null ? null : cloud.getPreferredNetworkHostName();
+        return preferredHost == null ? url.getHost() : preferredHost;
     }
 
     private boolean isWebsiteRequestUrl(@NonNull final String url) {
