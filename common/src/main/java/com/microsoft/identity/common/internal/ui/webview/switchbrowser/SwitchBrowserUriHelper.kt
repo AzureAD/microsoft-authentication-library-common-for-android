@@ -25,6 +25,7 @@ package com.microsoft.identity.common.internal.ui.webview.switchbrowser
 import android.net.Uri
 import android.os.Bundle
 import com.microsoft.identity.common.adal.internal.AuthenticationConstants.SWITCH_BROWSER
+import com.microsoft.identity.common.internal.ui.webview.TrustedRedirectValidator
 import com.microsoft.identity.common.java.exception.ClientException
 import com.microsoft.identity.common.java.flighting.CommonFlight
 import com.microsoft.identity.common.java.flighting.CommonFlightsManager
@@ -382,8 +383,8 @@ object SwitchBrowserUriHelper {
      * Validates the action URI to ensure it is well-formed and points to a valid Azure Active Directory authority.
      *
      * This function performs the following validations:
-     * 1. Ensures Azure Active Directory cloud discovery has been performed
-     * 2. Validates that the action URI string can be parsed as a valid URL
+     * 1. Checks the action destination before discovery when validation is enabled
+     * 2. Ensures Azure Active Directory cloud discovery has been performed
      * 3. Verifies that the URI host is a recognized AAD authority
      *
      * @param actionUriString The action URI string to validate. Must be a well-formed URL pointing to a valid AAD authority.
@@ -397,23 +398,23 @@ object SwitchBrowserUriHelper {
      */
     private fun validateActionUri(actionUriString: String) {
         val methodTag = "$TAG:validateActionUri"
+        val validatedUrl = if (CommonFlightsManager.getFlightsProvider()
+                .isFlightEnabled(CommonFlight.VALIDATE_SWITCH_BROWSER_ACTION)
+        ) {
+            TrustedRedirectValidator.parseDestination(actionUriString, allowFragment = false)
+                ?: throw ClientException(ClientException.MALFORMED_URL, "Invalid browser action URI.")
+        } else {
+            null
+        }
         // Ensure cloud discovery is complete for this authority.
+        val actionUrl: URL
         try {
-            val actionUrlForDiscovery = URL(actionUriString)
-            AzureActiveDirectory.ensureCloudDiscoveryForAuthority(actionUrlForDiscovery)
+            actionUrl = validatedUrl ?: URL(actionUriString)
+            AzureActiveDirectory.ensureCloudDiscoveryForAuthority(actionUrl)
         } catch (e: Exception) {
             val errorMessage = "Failed to perform cloud discovery for AAD authorities."
             Logger.error(methodTag, errorMessage, e)
             throw ClientException(ClientException.IO_ERROR, errorMessage, e)
-        }
-        // Validate the action uri is not null or empty.
-        val actionUrl: URL
-        try {
-            actionUrl = URL(actionUriString)
-        } catch (e: java.net.MalformedURLException) {
-            val errorMessage = "Malformed action URI: '$actionUriString'"
-            Logger.error(methodTag, errorMessage, e)
-            throw ClientException(ClientException.MALFORMED_URL, errorMessage, e)
         }
         if (!AzureActiveDirectory.isValidCloudHost(actionUrl)) {
             val errorMessage = "Authority '${actionUrl.host}' is not a valid AAD authority"

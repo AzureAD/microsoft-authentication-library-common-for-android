@@ -623,7 +623,54 @@ public enum CommonFlight implements IFlightConfig {
             owner = "abhpathak",
             type = FlagType.RELEASE,
             premortem = "docs/premortem/ENABLE_AUTH_APP_RESTORE_GUIDANCE-Premortem.md")
-    ENABLE_AUTH_APP_RESTORE_GUIDANCE("EnableAuthAppRestoreGuidance", false);
+    ENABLE_AUTH_APP_RESTORE_GUIDANCE("EnableAuthAppRestoreGuidance", false),
+
+    /**
+     * Kill switch for the shared destination policy on {@code sso_nonce} redirects in
+     * {@code NonceRedirectHandler}. When enabled (default), credential headers are forwarded only to
+     * a validated AAD cloud host over HTTPS on the default port (443), with no user info and with
+     * {@code java.net.URI} and {@code java.net.URL} agreeing on the destination. Any other target
+     * still loads, without credential headers.
+     * Turn off via ECS to revert to the previous check, which requires only HTTPS and a validated
+     * AAD cloud host. This flight has an effect only while
+     * {@link #ENABLE_NONCE_REDIRECT_CREDENTIAL_HEADER_VALIDATION} is enabled.
+     */
+    @FlightMeta(
+            owner = "androididentity",
+            type = FlagType.KILL_SWITCH,
+            premortem = "docs/premortem/VALIDATE_NONCE_REDIRECT-Premortem.md")
+    VALIDATE_NONCE_REDIRECT("ValidateNonceRedirect", true),
+
+    /**
+     * Kill switch for the shared destination policy on cross-cloud redirects in
+     * {@code ReAttachPrtHeaderHandler}. A redirect is detected as cross-cloud by its validated AAD
+     * cloud host. When enabled (default), credential headers are attached only if the destination
+     * also uses HTTPS on the default port (443), has no user info, and is read the same way by
+     * {@code java.net.URI} and {@code java.net.URL}. Any other cross-cloud destination still loads,
+     * without credential headers.
+     * Turn off via ECS to revert to the previous behavior of attaching the headers based on the
+     * cloud host alone.
+     */
+    @FlightMeta(
+            owner = "androididentity",
+            type = FlagType.KILL_SWITCH,
+            premortem = "docs/premortem/VALIDATE_CROSS_CLOUD_REDIRECT-Premortem.md")
+    VALIDATE_CROSS_CLOUD_REDIRECT("ValidateCrossCloudRedirect", true),
+
+    /**
+     * Kill switch for the shared destination policy on the switch-browser action URI in
+     * {@code SwitchBrowserUriHelper}. When enabled (default), the action URI must be a validated AAD
+     * cloud host over HTTPS on the default port (443), with no user info or fragment, and with
+     * {@code java.net.URI} and {@code java.net.URL} agreeing on the destination. Any other action
+     * URI fails with {@code ClientException.MALFORMED_URL} before the continuation is built.
+     * Turn off via ECS to revert to the previous check, which requires only a parseable URL with a
+     * validated AAD cloud host.
+     */
+    @FlightMeta(
+            owner = "androididentity",
+            type = FlagType.KILL_SWITCH,
+            premortem = "docs/premortem/VALIDATE_SWITCH_BROWSER_ACTION-Premortem.md")
+    VALIDATE_SWITCH_BROWSER_ACTION("ValidateSwitchBrowserAction", true);
 
     private String key;
     private Object defaultValue;

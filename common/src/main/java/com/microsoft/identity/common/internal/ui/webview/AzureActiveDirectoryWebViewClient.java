@@ -94,6 +94,7 @@ import com.microsoft.identity.common.java.opentelemetry.OTelUtility;
 import com.microsoft.identity.common.java.opentelemetry.SpanExtension;
 import com.microsoft.identity.common.java.opentelemetry.SpanName;
 import com.microsoft.identity.common.java.providers.microsoft.azureactivedirectory.AzureActiveDirectory;
+import com.microsoft.identity.common.java.providers.microsoft.azureactivedirectory.AzureActiveDirectoryCloud;
 import com.microsoft.identity.common.java.telemetry.OnboardingBlockingErrorParser;
 import com.microsoft.identity.common.java.ui.webview.authorization.IAuthorizationCompletionCallback;
 import com.microsoft.identity.common.java.challengehandlers.PKeyAuthChallenge;
@@ -916,7 +917,7 @@ public class AzureActiveDirectoryWebViewClient extends OAuth2WebViewClient {
                 return processBrokerExternalBrowserRedirect(view, url);
             } else if (isHeaderForwardingRequiredUri(url)) {
                 processHeaderForwardingRequiredUri(view, url);
-            } else if (CommonFlightsManager.INSTANCE.getFlightsProvider().isFlightEnabled(CommonFlight.ENABLE_ATTACH_PRT_HEADER_WHEN_CROSS_CLOUD) && isCrossCloudRedirect(formattedURL)) {
+            } else if (CommonFlightsManager.INSTANCE.getFlightsProvider().isFlightEnabled(CommonFlight.ENABLE_ATTACH_PRT_HEADER_WHEN_CROSS_CLOUD) && isCrossCloudRedirect(url)) {
                 Logger.info(methodTag,"Navigation contains cross cloud redirect.");
                 processCrossCloudRedirect(view, url);
             } else if (mInWebCpFlow && isWebCpEnrollmentUrl(url)) {
@@ -1436,11 +1437,27 @@ public class AzureActiveDirectoryWebViewClient extends OAuth2WebViewClient {
         return false;
     }
 
-    private boolean isCrossCloudRedirect(@NonNull final String url) {
+    private boolean isCrossCloudRedirect(@NonNull final String destination) {
         try {
+            final boolean validate = CommonFlightsManager.INSTANCE.getFlightsProvider()
+                    .isFlightEnabled(CommonFlight.VALIDATE_CROSS_CLOUD_REDIRECT);
+            final String url = validate ? destination : destination.toLowerCase(Locale.US);
+            // Detection is by cloud host only. ReAttachPrtHeaderHandler.forCrossCloud applies the
+            // stricter destination policy, so a rejected destination loads without credential headers
+            // instead of falling through to a later branch that attaches them.
             final URL currentUrl = new URL(url);
             final URL startUrl = new URL(mRequestUrl);
-            if (AzureActiveDirectory.isValidCloudHost(currentUrl) && AzureActiveDirectory.isValidCloudHost(startUrl)) {
+            if (AzureActiveDirectory.isValidCloudHost(currentUrl)
+                    && AzureActiveDirectory.isValidCloudHost(startUrl)) {
+                if (validate) {
+                    // Compare hosts directly: authority parsing rejects destinations without a path.
+                    final boolean crossCloud = !getCanonicalCloudHost(startUrl)
+                            .equalsIgnoreCase(getCanonicalCloudHost(currentUrl));
+                    if (crossCloud) {
+                        Logger.info(TAG, "Detected a cross cloud redirect.");
+                    }
+                    return crossCloud;
+                }
                 final Authority startUrlAuthority = Authority.getAuthorityFromAuthorityUrl(mRequestUrl);
                 final Authority currentLoadedUrlAuthority = Authority.getAuthorityFromAuthorityUrl(url);
                 if (!startUrlAuthority.getAuthorityURL().getHost().equalsIgnoreCase(currentLoadedUrlAuthority.getAuthorityURL().getHost())) {
@@ -1453,6 +1470,17 @@ public class AzureActiveDirectoryWebViewClient extends OAuth2WebViewClient {
             Logger.warn(TAG, "Failure in detecting if it is a cross cloud redirect url." + throwable);
         }
         return false;
+    }
+
+    /**
+     * Returns the preferred network host of the cloud that owns the URL's host, so that aliases of the
+     * same cloud compare as equal. Falls back to the URL's own host when no preferred host is known.
+     */
+    @NonNull
+    private static String getCanonicalCloudHost(@NonNull final URL url) {
+        final AzureActiveDirectoryCloud cloud = AzureActiveDirectory.getAzureActiveDirectoryCloud(url);
+        final String preferredHost = cloud == null ? null : cloud.getPreferredNetworkHostName();
+        return preferredHost == null ? url.getHost() : preferredHost;
     }
 
     private boolean isWebsiteRequestUrl(@NonNull final String url) {
@@ -2485,7 +2513,7 @@ public class AzureActiveDirectoryWebViewClient extends OAuth2WebViewClient {
                 span.setStatus(StatusCode.ERROR, "Error processing nonce and re-attaching headers");
                 span.recordException(throwable);
                 // SECURITY (CWE-918): mirror the trust gate applied inside NonceRedirectHandler so the
-                // fallback navigation cannot forward the PRT credential header to an untrusted or
+                // fallback navigation cannot forward credential headers to an untrusted or
                 // cleartext target. Trusted AAD hosts keep the headers; everything else loads without
                 // the credential rather than dead-ending the flow. The kill-switch read and the trust
                 // check are owned by NonceRedirectHandler.shouldForwardCredentialHeaders so this
@@ -2496,7 +2524,7 @@ public class AzureActiveDirectoryWebViewClient extends OAuth2WebViewClient {
                     view.loadUrl(url, mRequestHeaders);
                 } else {
                     Logger.warn(methodTag, "Nonce redirect target is not a trusted HTTPS AAD host; "
-                            + "loading without the PRT credential header.");
+                            + "loading without credential headers.");
                     view.loadUrl(url, NonceRedirectHandler.withoutCredentialHeaders(mRequestHeaders));
                 }
             } finally {
@@ -2522,8 +2550,8 @@ public class AzureActiveDirectoryWebViewClient extends OAuth2WebViewClient {
     private void processCrossCloudRedirect(@NonNull final WebView view, @NonNull final String url) {
         final String methodTag = TAG + ":processCrossCloudRedirect";
 
-        final Span span = OTelUtility.createSpanFromParent(SpanName.ProcessCrossCloudRedirect.name(), mSpanContext);
-        final ReAttachPrtHeaderHandler reAttachPrtHeaderHandler = new ReAttachPrtHeaderHandler(view, mRequestHeaders, span);
+        final Span span = createSpanWithAttributesFromParent(SpanName.ProcessCrossCloudRedirect.name());
+        final ReAttachPrtHeaderHandler reAttachPrtHeaderHandler = ReAttachPrtHeaderHandler.forCrossCloud(view, mRequestHeaders, span);
         reAttachPrtHeader(url, reAttachPrtHeaderHandler, view, methodTag, span);
     }
 

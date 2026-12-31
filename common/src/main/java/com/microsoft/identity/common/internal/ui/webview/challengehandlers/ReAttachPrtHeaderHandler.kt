@@ -25,7 +25,10 @@ package com.microsoft.identity.common.internal.ui.webview.challengehandlers
 import android.webkit.WebView
 import com.microsoft.identity.common.adal.internal.AuthenticationConstants
 import com.microsoft.identity.common.adal.internal.util.StringExtensions
+import com.microsoft.identity.common.internal.ui.webview.TrustedRedirectValidator
 import com.microsoft.identity.common.java.broker.CommonRefreshTokenCredentialProvider
+import com.microsoft.identity.common.java.flighting.CommonFlight
+import com.microsoft.identity.common.java.flighting.CommonFlightsManager
 import com.microsoft.identity.common.java.opentelemetry.AttributeName
 import com.microsoft.identity.common.logging.Logger
 import io.opentelemetry.api.trace.Span
@@ -33,15 +36,45 @@ import io.opentelemetry.api.trace.Span
 /**
  * Handler for attaching prt credential header on web view in redirect scenarios.
  */
-class ReAttachPrtHeaderHandler(
+class ReAttachPrtHeaderHandler private constructor(
     private val webView: WebView,
     private val headers: HashMap<String, String>,
-    private val span : Span
+    private val span: Span,
+    private val crossCloud: Boolean
 ) : IChallengeHandler<String, Void> {
+    constructor(webView: WebView, headers: HashMap<String, String>, span: Span) :
+        this(webView, headers, span, crossCloud = false)
+
+    internal companion object {
+        /** Restricts the cross-cloud policy to that flow, leaving WebCP unchanged. */
+        @JvmStatic
+        fun forCrossCloud(webView: WebView, headers: HashMap<String, String>, span: Span) =
+            ReAttachPrtHeaderHandler(webView, headers, span, crossCloud = true)
+    }
+
     private val TAG = ReAttachPrtHeaderHandler::class.java.simpleName
 
     override fun processChallenge(inputUrl: String): Void? {
-        Logger.info(TAG, "Processing challenge to attach prt header.")
+        val methodTag = "$TAG:processChallenge"
+        val stripCredentialHeaders = crossCloud && CommonFlightsManager.getFlightsProvider()
+            .isFlightEnabled(CommonFlight.VALIDATE_CROSS_CLOUD_REDIRECT) &&
+            !TrustedRedirectValidator.isTrusted(inputUrl)
+        if (crossCloud) {
+            span.setAttribute(
+                AttributeName.cross_cloud_redirect_credential_header_stripped.name,
+                stripCredentialHeaders
+            )
+        }
+        if (stripCredentialHeaders) {
+            Logger.warn(
+                methodTag,
+                "Cross-cloud redirect target did not pass destination checks; " +
+                    "loading without credential headers."
+            )
+            webView.loadUrl(inputUrl, NonceRedirectHandler.withoutCredentialHeaders(headers))
+            return null
+        }
+        Logger.info(methodTag, "Processing challenge to attach prt header.")
         modifyHeadersWithRefreshTokenCredential(inputUrl)
         webView.loadUrl(inputUrl, headers)
         return null

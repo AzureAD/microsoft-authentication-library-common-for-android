@@ -2991,6 +2991,35 @@ public class AzureActiveDirectoryWebViewClientTest {
         assertTrue(mWebViewClient.shouldOverrideUrlLoading(mMockWebView, TEST_CROSS_CLOUD_REDIRECT_URL));
     }
 
+    @Test
+    public void testCrossCloudRedirectSpanCarriesRequestAttributes() {
+        final AuthorizationActivity host = Mockito.mock(AuthorizationActivity.class);
+        when(host.getApplicationContext()).thenReturn(mContext);
+        when(host.getOtelContext()).thenReturn(Baggage.builder()
+                .put(AttributeName.calling_package_name.name(), "com.example.caller")
+                .build().storeInContext(io.opentelemetry.context.Context.root()));
+        final AzureActiveDirectoryWebViewClient client = new AzureActiveDirectoryWebViewClient(
+                host, Mockito.mock(IAuthorizationCompletionCallback.class), url -> { },
+                TEST_REDIRECT_URI, Mockito.mock(SwitchBrowserProtocolCoordinator.class), "homeTenantId", false);
+        DiagnosticContext.INSTANCE.getRequestContext().put(
+                DiagnosticContext.CORRELATION_ID, "request-correlation");
+        client.setRequestHeaders(mRequestHeaders);
+        client.setRequestUrl(TEST_PUBLIC_CLOUD_REDIRECT_URL);
+        final CapturingSpanFactory spanFactory =
+                new CapturingSpanFactory(SpanName.ProcessCrossCloudRedirect.name());
+        OTelUtility.setSpanFactory(spanFactory);
+
+        assertTrue(client.shouldOverrideUrlLoading(mMockWebView, TEST_CROSS_CLOUD_REDIRECT_URL));
+
+        final RecordingSpan span = spanFactory.captured();
+        assertNotNull(span);
+        assertEquals("homeTenantId", span.attribute(AttributeName.tenant_id.name()));
+        assertEquals("com.example.caller", span.attribute(AttributeName.calling_package_name.name()));
+        assertEquals("request-correlation", span.attribute(AttributeName.correlation_id.name()));
+        assertEquals(false, span.attribute(
+                AttributeName.cross_cloud_redirect_credential_header_stripped.name()));
+    }
+
     // ---------------------------------------------------------------------------------------------
     // CWE-918: caller-side (catch(Throwable)) fallback gate in processNonceAndReAttachHeaders.
     //
@@ -3016,12 +3045,22 @@ public class AzureActiveDirectoryWebViewClientTest {
      *                                          the isNonceRedirect branch in handleUrl is reached.
      */
     private void installNonceRedirectFlights(final boolean credentialHeaderValidationEnabled) {
+        installNonceRedirectFlights(credentialHeaderValidationEnabled, false);
+    }
+
+    /**
+     * @param validateNonceRedirect value returned for {@link CommonFlight#VALIDATE_NONCE_REDIRECT}.
+     */
+    private void installNonceRedirectFlights(final boolean credentialHeaderValidationEnabled,
+                                             final boolean validateNonceRedirect) {
         final IFlightsProvider mockFlightsProvider = Mockito.mock(IFlightsProvider.class);
         when(mockFlightsProvider.isFlightEnabled(
                 CommonFlight.ENABLE_ATTACH_NEW_PRT_HEADER_WHEN_NONCE_EXPIRED)).thenReturn(true);
         when(mockFlightsProvider.isFlightEnabled(
                 CommonFlight.ENABLE_NONCE_REDIRECT_CREDENTIAL_HEADER_VALIDATION))
                 .thenReturn(credentialHeaderValidationEnabled);
+        when(mockFlightsProvider.isFlightEnabled(CommonFlight.VALIDATE_NONCE_REDIRECT))
+                .thenReturn(validateNonceRedirect);
         final MockCommonFlightsManager mockCommonFlightsManager = new MockCommonFlightsManager();
         mockCommonFlightsManager.setMockCommonFlightsProvider(mockFlightsProvider);
         CommonFlightsManager.INSTANCE.initializeCommonFlightsManager(mockCommonFlightsManager);
@@ -3091,13 +3130,17 @@ public class AzureActiveDirectoryWebViewClientTest {
     @Test
     public void testNonceFallbackStripsPrtForUntrustedHostWhenFlightOn() throws Exception {
         installNonceRedirectFlights(true);
-        mWebViewClient.setRequestHeaders(nonceRequestHeadersWithPrt());
+        final HashMap<String, String> requestHeaders = nonceRequestHeadersWithPrt();
+        requestHeaders.put("Authorization", "Bearer sample");
+        mWebViewClient.setRequestHeaders(requestHeaders);
         final String url = "https://" + CWE918_UNTRUSTED_NONCE_HOST + "/authorize?sso_nonce=ABCD";
 
         final Map<String, String> loadedHeaders = captureFallbackLoadUrlHeaders(url);
 
         assertFalse("PRT credential header must be stripped on the untrusted fallback path",
                 loadedHeaders.containsKey(AuthenticationConstants.Broker.PRT_RESPONSE_HEADER));
+        assertFalse("Authorization header must be stripped on the untrusted fallback path",
+                loadedHeaders.containsKey("Authorization"));
         assertEquals("Non-credential headers must survive the strip",
                 CWE918_NON_CREDENTIAL_HEADER_VALUE,
                 loadedHeaders.get(CWE918_NON_CREDENTIAL_HEADER_KEY));
@@ -3117,6 +3160,23 @@ public class AzureActiveDirectoryWebViewClientTest {
         assertEquals("Flight-off must forward the original PRT credential header unchanged",
                 CWE918_PRT_HEADER_VALUE,
                 loadedHeaders.get(AuthenticationConstants.Broker.PRT_RESPONSE_HEADER));
+        assertEquals(CWE918_NON_CREDENTIAL_HEADER_VALUE,
+                loadedHeaders.get(CWE918_NON_CREDENTIAL_HEADER_KEY));
+    }
+
+    @Test
+    public void testNonceFallbackAppliesDestinationPolicyToValidatedHost() throws Exception {
+        AzureActiveDirectory.putCloud(CWE918_TRUSTED_NONCE_HOST, new AzureActiveDirectoryCloud(true));
+        installNonceRedirectFlights(true, true);
+        final HashMap<String, String> requestHeaders = nonceRequestHeadersWithPrt();
+        requestHeaders.put("Authorization", "Bearer sample");
+        mWebViewClient.setRequestHeaders(requestHeaders);
+        final String url = "https://" + CWE918_TRUSTED_NONCE_HOST + ":8443/authorize?sso_nonce=ABCD";
+
+        final Map<String, String> loadedHeaders = captureFallbackLoadUrlHeaders(url);
+
+        assertFalse(loadedHeaders.containsKey(AuthenticationConstants.Broker.PRT_RESPONSE_HEADER));
+        assertFalse(loadedHeaders.containsKey("Authorization"));
         assertEquals(CWE918_NON_CREDENTIAL_HEADER_VALUE,
                 loadedHeaders.get(CWE918_NON_CREDENTIAL_HEADER_KEY));
     }

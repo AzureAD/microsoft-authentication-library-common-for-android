@@ -1,5 +1,6 @@
 vNext
 ----------
+- [MINOR] Align WebView destination handling across sign-in flows, Fixes AB#3864965
 - [MINOR] Pass Key Vault-backed Broker telemetry configuration to consumer validation and legacy build templates without command-line token values, Fixes AB#3821622
 - [MINOR] Add a temporary Authenticator restore-state lookup (IAuthAppRestoreStateLookup) for Broker's old-phone guidance, behind default-off EnableAuthAppRestoreGuidance, Fixes AB#3841371
 - [MINOR] Query Authenticator for local account availability and attach x-ms-authapp-local on the initial embedded WebView /authorize load, behind default-off EnableAuthAppAvailabilityConsumer, Fixes AB#3851517
