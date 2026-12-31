@@ -256,6 +256,29 @@ class NonceRedirectHandlerTest {
         )
     }
 
+    /** A resumed browser sign-in leaves its Authorization header in the shared map. */
+    @Test
+    fun `untrusted host strips the authorization header and trusted host keeps it`() {
+        for (key in listOf("Authorization", "authorization")) {
+            val customHeaders = hashMapOf(
+                key to "Bearer sample",
+                NON_CREDENTIAL_HEADER to nonCredentialHeaderValue
+            )
+            val customWebView = mock(WebView::class.java)
+            val customHandler = NonceRedirectHandler(customWebView, customHeaders, span)
+
+            val untrusted = "https://$UNTRUSTED_HOST/authorize?sso_nonce=abc"
+            customHandler.processChallenge(URL(untrusted))
+            verify(customWebView)
+                .loadUrl(untrusted, mapOf(NON_CREDENTIAL_HEADER to nonCredentialHeaderValue))
+            assertEquals("Bearer sample", customHeaders[key])
+
+            val trusted = "https://$TRUSTED_HOST/authorize?sso_nonce=abc"
+            customHandler.processChallenge(URL(trusted))
+            verify(customWebView).loadUrl(trusted, customHeaders)
+        }
+    }
+
     @Test
     fun `isRedirectTrustedForHeaderForwarding contract`() {
         assertTrue(

@@ -10,7 +10,7 @@
 
 ## Purpose and expected behavior
 
-On applies the shared policy to cross-cloud destination selection and continuation where the host already supports that flow. Off restores prior cross-cloud handling only. Same-cloud navigation should not gain a new transition.
+Where the host already supports cross-cloud redirects, the destination is selected by validated cloud host. On applies the shared policy to that destination: if it does not pass, the page still loads but without credential headers. Off restores prior cross-cloud handling only. Same-cloud navigation should not gain a new transition.
 
 ## Risks and mitigations
 

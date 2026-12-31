@@ -26,6 +26,7 @@ import android.webkit.WebView
 import com.microsoft.identity.common.adal.internal.AuthenticationConstants
 import com.microsoft.identity.common.internal.ui.webview.AzureActiveDirectoryWebViewClient
 import com.microsoft.identity.common.internal.ui.webview.switchbrowser.SwitchBrowserProtocolCoordinator
+import com.microsoft.identity.common.java.AuthenticationConstants.AAD.AUTHORIZATION
 import com.microsoft.identity.common.java.broker.CommonRefreshTokenCredentialProvider
 import com.microsoft.identity.common.java.flighting.CommonFlight
 import com.microsoft.identity.common.java.flighting.CommonFlightsManager
@@ -69,6 +70,7 @@ class ReAttachPrtHeaderHandlerTest {
         val host = "cloud.example.test"
         AzureActiveDirectory.putCloud(host, AzureActiveDirectoryCloud(host, host, listOf(host)))
         headers[AuthenticationConstants.Broker.PRT_RESPONSE_HEADER] = "sample"
+        headers[AUTHORIZATION] = "Bearer sample"
         headers["Accept"] = "text/html"
         val provider = CommonFlightsManager.getFlightsProvider()
         mockkObject(provider)
@@ -78,6 +80,7 @@ class ReAttachPrtHeaderHandlerTest {
         handler.processChallenge(url)
         verify(webView).loadUrl(url, mapOf("Accept" to "text/html"))
         assertEquals("sample", headers[AuthenticationConstants.Broker.PRT_RESPONSE_HEADER])
+        assertEquals("Bearer sample", headers[AUTHORIZATION])
         val allowed = "https://$host:443/common"
         handler.processChallenge(allowed)
         verify(webView).loadUrl(allowed, headers)
@@ -90,21 +93,13 @@ class ReAttachPrtHeaderHandlerTest {
         for (cloud in listOf(start, host)) {
             AzureActiveDirectory.putCloud(cloud, AzureActiveDirectoryCloud(cloud, cloud, listOf(cloud)))
         }
-        val client = AzureActiveDirectoryWebViewClient(
-            Robolectric.buildActivity(Activity::class.java).get(),
-            mock(IAuthorizationCompletionCallback::class.java),
-            {},
-            "msauth://synthetic.app/redirect",
-            mock(SwitchBrowserProtocolCoordinator::class.java),
-            null,
-            false
-        )
+        val client = newWebViewClient()
         headers[AuthenticationConstants.Broker.PRT_RESPONSE_HEADER] = "sample"
         client.setRequestHeaders(headers)
         client.setRequestUrl("https://$start/organizations/authorize")
         val url = "https://$host:8443/organizations/authorize"
-        assertFalse(client.shouldOverrideUrlLoading(webView, url))
-        verify(webView, never()).loadUrl(eq(url), anyMap())
+        assertTrue(client.shouldOverrideUrlLoading(webView, url))
+        verify(webView).loadUrl(url, emptyMap())
 
         val provider = CommonFlightsManager.getFlightsProvider()
         mockkObject(provider)
@@ -116,6 +111,46 @@ class ReAttachPrtHeaderHandlerTest {
         verify(webView).loadUrl(url, headers)
         assertFalse(NonceRedirectHandler.shouldForwardCredentialHeaders(url))
     }
+
+    @Test
+    fun `cross cloud destination that fails validation does not fall through to WebCP authorize`() {
+        val host = "cloud.example.test"
+        val start = "start.example.test"
+        for (cloud in listOf(start, host)) {
+            AzureActiveDirectory.putCloud(cloud, AzureActiveDirectoryCloud(cloud, cloud, listOf(cloud)))
+        }
+        val client = newWebViewClient()
+        AzureActiveDirectoryWebViewClient::class.java.getDeclaredField("mInWebCpFlow").apply {
+            isAccessible = true
+            setBoolean(client, true)
+        }
+        headers[AuthenticationConstants.Broker.PRT_RESPONSE_HEADER] = "sample"
+        headers["Accept"] = "text/html"
+        client.setRequestHeaders(headers)
+        client.setRequestUrl("https://$start/organizations/authorize")
+        val pathAndQuery =
+            "/organizations/authorize?client_id=${AuthenticationConstants.Broker.WEBCP_CLIENT_ID}"
+
+        for (authority in listOf("$host:8443", "user@$host")) {
+            val url = "https://$authority$pathAndQuery"
+            assertTrue(url, client.shouldOverrideUrlLoading(webView, url))
+            verify(webView).loadUrl(url, mapOf("Accept" to "text/html"))
+        }
+
+        val allowed = "https://$host$pathAndQuery"
+        assertTrue(client.shouldOverrideUrlLoading(webView, allowed))
+        verify(webView).loadUrl(allowed, headers)
+    }
+
+    private fun newWebViewClient() = AzureActiveDirectoryWebViewClient(
+        Robolectric.buildActivity(Activity::class.java).get(),
+        mock(IAuthorizationCompletionCallback::class.java),
+        {},
+        "msauth://synthetic.app/redirect",
+        mock(SwitchBrowserProtocolCoordinator::class.java),
+        null,
+        false
+    )
 
     @After
     fun tearDown() {

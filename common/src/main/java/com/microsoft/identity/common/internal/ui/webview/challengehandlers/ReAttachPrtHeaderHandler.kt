@@ -55,14 +55,20 @@ class ReAttachPrtHeaderHandler private constructor(
     private val TAG = ReAttachPrtHeaderHandler::class.java.simpleName
 
     override fun processChallenge(inputUrl: String): Void? {
+        val methodTag = "$TAG:processChallenge"
         if (crossCloud && CommonFlightsManager.getFlightsProvider()
                 .isFlightEnabled(CommonFlight.VALIDATE_CROSS_CLOUD_REDIRECT) &&
             !TrustedRedirectValidator.isTrusted(inputUrl)
         ) {
+            Logger.warn(
+                methodTag,
+                "Cross-cloud redirect target did not pass destination checks; " +
+                    "loading without credential headers."
+            )
             webView.loadUrl(inputUrl, NonceRedirectHandler.withoutCredentialHeaders(headers))
             return null
         }
-        Logger.info(TAG, "Processing challenge to attach prt header.")
+        Logger.info(methodTag, "Processing challenge to attach prt header.")
         modifyHeadersWithRefreshTokenCredential(inputUrl)
         webView.loadUrl(inputUrl, headers)
         return null

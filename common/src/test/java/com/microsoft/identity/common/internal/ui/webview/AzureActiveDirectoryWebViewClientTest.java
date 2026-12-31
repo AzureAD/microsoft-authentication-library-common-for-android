@@ -3091,13 +3091,17 @@ public class AzureActiveDirectoryWebViewClientTest {
     @Test
     public void testNonceFallbackStripsPrtForUntrustedHostWhenFlightOn() throws Exception {
         installNonceRedirectFlights(true);
-        mWebViewClient.setRequestHeaders(nonceRequestHeadersWithPrt());
+        final HashMap<String, String> requestHeaders = nonceRequestHeadersWithPrt();
+        requestHeaders.put("Authorization", "Bearer sample");
+        mWebViewClient.setRequestHeaders(requestHeaders);
         final String url = "https://" + CWE918_UNTRUSTED_NONCE_HOST + "/authorize?sso_nonce=ABCD";
 
         final Map<String, String> loadedHeaders = captureFallbackLoadUrlHeaders(url);
 
         assertFalse("PRT credential header must be stripped on the untrusted fallback path",
                 loadedHeaders.containsKey(AuthenticationConstants.Broker.PRT_RESPONSE_HEADER));
+        assertFalse("Authorization header must be stripped on the untrusted fallback path",
+                loadedHeaders.containsKey("Authorization"));
         assertEquals("Non-credential headers must survive the strip",
                 CWE918_NON_CREDENTIAL_HEADER_VALUE,
                 loadedHeaders.get(CWE918_NON_CREDENTIAL_HEADER_KEY));

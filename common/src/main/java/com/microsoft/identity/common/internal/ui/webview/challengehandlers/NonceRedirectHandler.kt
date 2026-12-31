@@ -28,6 +28,7 @@ import com.microsoft.identity.common.adal.internal.AuthenticationConstants
 import com.microsoft.identity.common.adal.internal.AuthenticationConstants.Broker.SSO_NONCE_PARAMETER
 import com.microsoft.identity.common.adal.internal.util.StringExtensions
 import com.microsoft.identity.common.internal.ui.webview.TrustedRedirectValidator
+import com.microsoft.identity.common.java.AuthenticationConstants.AAD.AUTHORIZATION
 import com.microsoft.identity.common.java.flighting.CommonFlight
 import com.microsoft.identity.common.java.flighting.CommonFlightsManager
 import com.microsoft.identity.common.java.opentelemetry.AttributeName
@@ -73,7 +74,7 @@ class NonceRedirectHandler(
             Logger.warn(
                 methodTag,
                 "Nonce redirect target is not a trusted HTTPS AAD host; " +
-                    "loading without the PRT credential header."
+                    "loading without credential headers."
             )
             webView.loadUrl(urlString, withoutCredentialHeaders(headers))
             return null
@@ -177,22 +178,26 @@ class NonceRedirectHandler(
          * The set of credential-bearing request-header keys that must never be forwarded to an
          * untrusted or cleartext redirect target.
          *
-         * The request-header map handled here is **not** built in this module: it originates from the
-         * caller (broker / MSAL) and reaches the WebView via the `REQUEST_HEADERS` intent extra
-         * (see `WebViewAuthorizationFragment.getRequestHeaders`), so its key set is defined outside
-         * this module and can grow over time. As of this writing the only known credential-bearing
-         * entry is the PRT response header
-         * ([AuthenticationConstants.Broker.PRT_RESPONSE_HEADER]); the other known contributors — the
-         * passkey/FIDO protocol header and the broker ESTS client-extras telemetry header — are not
-         * credentials and are intentionally left in place so a legitimate-but-not-yet-validated AAD
-         * host (e.g. the WW host before instance discovery runs) keeps passkey and telemetry support.
+         * Most of the request-header map handled here is **not** built in this module: it originates
+         * from the caller (broker / MSAL) and reaches the WebView via the `REQUEST_HEADERS` intent
+         * extra (see `WebViewAuthorizationFragment.getRequestHeaders`), so its key set can grow over
+         * time. The known credential-bearing entries are:
+         * - the PRT response header ([AuthenticationConstants.Broker.PRT_RESPONSE_HEADER]);
+         * - the [AUTHORIZATION] header, which `SwitchBrowserProtocolCoordinator` sets when sign-in
+         *   resumes in the WebView and which stays in the map for later redirects.
+         *
+         * The other known contributors — the passkey/FIDO protocol header and the broker ESTS
+         * client-extras telemetry header — are not credentials and are intentionally left in place so
+         * a legitimate-but-not-yet-validated AAD host (e.g. the WW host before instance discovery
+         * runs) keeps passkey and telemetry support.
          *
          * Any new credential-bearing header added upstream MUST be added to this set, otherwise it
          * would be re-introduced as a leak on the untrusted branch with no signal here.
          */
         @JvmStatic
         val CREDENTIAL_HEADERS: Set<String> = setOf(
-            AuthenticationConstants.Broker.PRT_RESPONSE_HEADER
+            AuthenticationConstants.Broker.PRT_RESPONSE_HEADER,
+            AUTHORIZATION
         )
 
         /**

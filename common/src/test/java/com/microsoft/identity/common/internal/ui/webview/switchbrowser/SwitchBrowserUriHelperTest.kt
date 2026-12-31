@@ -77,6 +77,20 @@ class SwitchBrowserUriHelperTest {
     }
 
     @Test
+    fun `process and resume reject cleartext and user info destinations`() {
+        for (action in listOf("http://$HOST/resume", "https://user@$HOST/resume")) {
+            val process = Assert.assertThrows(ClientException::class.java) {
+                SwitchBrowserUriHelper.buildProcessUri(redirectFor(action))
+            }
+            val resume = Assert.assertThrows(ClientException::class.java) {
+                SwitchBrowserUriHelper.buildResumeUri(action, STATE)
+            }
+            Assert.assertEquals(ClientException.MALFORMED_URL, process.errorCode)
+            Assert.assertEquals(ClientException.MALFORMED_URL, resume.errorCode)
+        }
+    }
+
+    @Test
     fun `action rollback preserves process and resume and accepts legacy port`() {
         val action = "https://$HOST:8443/resume"
         Assert.assertThrows(ClientException::class.java) {

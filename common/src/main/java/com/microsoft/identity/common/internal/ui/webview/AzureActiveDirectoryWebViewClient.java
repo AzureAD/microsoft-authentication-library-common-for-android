@@ -1441,10 +1441,11 @@ public class AzureActiveDirectoryWebViewClient extends OAuth2WebViewClient {
             final boolean validate = CommonFlightsManager.INSTANCE.getFlightsProvider()
                     .isFlightEnabled(CommonFlight.VALIDATE_CROSS_CLOUD_REDIRECT);
             final String url = validate ? destination : destination.toLowerCase(Locale.US);
-            final boolean trusted = validate
-                    ? TrustedRedirectValidator.isTrusted(url)
-                    : AzureActiveDirectory.isValidCloudHost(new URL(url));
-            if (trusted && AzureActiveDirectory.isValidCloudHost(new URL(mRequestUrl))) {
+            // Detection is by cloud host only. ReAttachPrtHeaderHandler.forCrossCloud applies the
+            // stricter destination policy, so a rejected destination loads without credential headers
+            // instead of falling through to a later branch that attaches them.
+            if (AzureActiveDirectory.isValidCloudHost(new URL(url))
+                    && AzureActiveDirectory.isValidCloudHost(new URL(mRequestUrl))) {
                 final Authority startUrlAuthority = Authority.getAuthorityFromAuthorityUrl(mRequestUrl);
                 final Authority currentLoadedUrlAuthority = Authority.getAuthorityFromAuthorityUrl(url);
                 if (!startUrlAuthority.getAuthorityURL().getHost().equalsIgnoreCase(currentLoadedUrlAuthority.getAuthorityURL().getHost())) {
@@ -2489,7 +2490,7 @@ public class AzureActiveDirectoryWebViewClient extends OAuth2WebViewClient {
                 span.setStatus(StatusCode.ERROR, "Error processing nonce and re-attaching headers");
                 span.recordException(throwable);
                 // SECURITY (CWE-918): mirror the trust gate applied inside NonceRedirectHandler so the
-                // fallback navigation cannot forward the PRT credential header to an untrusted or
+                // fallback navigation cannot forward credential headers to an untrusted or
                 // cleartext target. Trusted AAD hosts keep the headers; everything else loads without
                 // the credential rather than dead-ending the flow. The kill-switch read and the trust
                 // check are owned by NonceRedirectHandler.shouldForwardCredentialHeaders so this
@@ -2500,7 +2501,7 @@ public class AzureActiveDirectoryWebViewClient extends OAuth2WebViewClient {
                     view.loadUrl(url, mRequestHeaders);
                 } else {
                     Logger.warn(methodTag, "Nonce redirect target is not a trusted HTTPS AAD host; "
-                            + "loading without the PRT credential header.");
+                            + "loading without credential headers.");
                     view.loadUrl(url, NonceRedirectHandler.withoutCredentialHeaders(mRequestHeaders));
                 }
             } finally {
